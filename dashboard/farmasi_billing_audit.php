@@ -9,6 +9,7 @@ if (!isset($_GET['range'])) {
 }
 require_once __DIR__ . '/../config/date_range.php';
 require_once __DIR__ . '/../config/helpers.php';
+require_once __DIR__ . '/../config/duty_hours_api.php';
 require_once __DIR__ . '/../auth/csrf.php';
 require_once __DIR__ . '/../assets/design/ui/icon.php';
 
@@ -25,7 +26,6 @@ $pageTitle = 'Audit Billing Farmasi';
 $currentUnit = ems_effective_unit($pdo, $user);
 $currentHospitalName = ems_unit_hospital_name($currentUnit);
 $salesHasUnitCode = ems_column_exists($pdo, 'sales', 'unit_code');
-$billingTableReady = ems_table_exists($pdo, 'farmasi_hospital_billing_entries');
 $reviewTableReady = ems_table_exists($pdo, 'farmasi_audit_reviews');
 $messages = $_SESSION['flash_messages'] ?? [];
 $errors = $_SESSION['flash_errors'] ?? [];
@@ -39,6 +39,12 @@ function farmasiAuditMoney(int $amount): string
 function farmasiAuditPercent(float $value): string
 {
     return number_format($value, 1) . '%';
+}
+
+function farmasiAuditDuration(int $seconds): string
+{
+    $seconds = max(0, $seconds);
+    return sprintf('%d jam %02d menit', intdiv($seconds, 3600), intdiv($seconds % 3600, 60));
 }
 
 function farmasiAuditStatusMeta(string $status): array
@@ -100,8 +106,6 @@ if ($focusDate !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $focusDate)) {
     $focusDate = '';
 }
 $focusDateInRange = ($focusDate !== '' && $focusDate >= $rangeFrom && $focusDate <= $rangeTo);
-$billingInputDate = $focusDateInRange ? $focusDate : $rangeTo;
-$rangeEntryLabel = 'Pemasukan Rumah Sakit ' . $rangeFrom . ' s.d. ' . $rangeTo;
 
 $redirectParams = [
     'range' => $range,
@@ -113,93 +117,6 @@ if ($focusDate !== '') {
 }
 if ($focusMedicId > 0) {
     $redirectParams['focus_medic'] = $focusMedicId;
-}
-
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_hospital_billing_entry'])) {
-    if (!validateCsrfToken($_POST['csrf_token'] ?? '')) {
-        exit('Invalid CSRF token');
-    }
-
-    if (!$billingTableReady) {
-        $_SESSION['flash_errors'][] = 'Tabel audit pemasukan rumah sakit belum tersedia. Jalankan SQL `docs/sql/38_2026-05-16_farmasi_billing_audit.sql`.';
-        farmasiAuditRedirect($redirectParams);
-    }
-
-    $hospitalBillingAmountRaw = trim((string)($_POST['hospital_billing_amount'] ?? ''));
-    $hospitalBillingAmount = (int)preg_replace('/\D+/', '', $hospitalBillingAmountRaw);
-    $sourceReference = trim((string)($_POST['source_reference'] ?? ''));
-    $notes = trim((string)($_POST['notes'] ?? ''));
-
-    if ($hospitalBillingAmount <= 0) {
-        $_SESSION['flash_errors'][] = 'Total pemasukan rumah sakit wajib lebih dari 0.';
-        farmasiAuditRedirect($redirectParams);
-    }
-
-    $stmtExistingRange = $pdo->prepare("
-        SELECT id
-        FROM farmasi_hospital_billing_entries
-        WHERE unit_code = ?
-          AND service_category = 'range_total'
-          AND billing_date = ?
-          AND service_label = ?
-        ORDER BY id DESC
-        LIMIT 1
-    ");
-    $stmtExistingRange->execute([$currentUnit, $rangeTo, $rangeEntryLabel]);
-    $existingRangeEntryId = (int)($stmtExistingRange->fetchColumn() ?: 0);
-
-    if ($existingRangeEntryId > 0) {
-        $stmt = $pdo->prepare("
-            UPDATE farmasi_hospital_billing_entries
-            SET
-                hospital_billing_amount = ?,
-                expected_pharmacy_amount = NULL,
-                source_reference = ?,
-                notes = ?,
-                updated_by = ?,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-        ");
-        $stmt->execute([
-            $hospitalBillingAmount,
-            $sourceReference !== '' ? $sourceReference : null,
-            $notes !== '' ? $notes : null,
-            (int)($user['id'] ?? 0) ?: null,
-            $existingRangeEntryId,
-        ]);
-        $_SESSION['flash_messages'][] = 'Pemasukan rumah sakit untuk rentang audit ini berhasil diperbarui.';
-    } else {
-        $stmt = $pdo->prepare("
-            INSERT INTO farmasi_hospital_billing_entries
-            (
-                unit_code,
-                billing_date,
-                service_category,
-                service_label,
-                hospital_billing_amount,
-                expected_pharmacy_amount,
-                source_reference,
-                notes,
-                created_by,
-                updated_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ");
-        $stmt->execute([
-            $currentUnit,
-            $rangeTo,
-            'range_total',
-            $rangeEntryLabel,
-            $hospitalBillingAmount,
-            null,
-            $sourceReference !== '' ? $sourceReference : null,
-            $notes !== '' ? $notes : null,
-            (int)($user['id'] ?? 0) ?: null,
-            (int)($user['id'] ?? 0) ?: null,
-        ]);
-        $_SESSION['flash_messages'][] = 'Pemasukan rumah sakit untuk rentang audit ini berhasil ditambahkan.';
-    }
-
-    farmasiAuditRedirect($redirectParams);
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_farmasi_audit_review'])) {
@@ -281,37 +198,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_farmasi_audit_re
 
     $_SESSION['flash_messages'][] = 'Review audit farmasi berhasil disimpan.';
     farmasiAuditRedirect($redirectParams);
-}
-
-$hospitalEntries = [];
-$hospitalDailyMap = [];
-$rangeBillingEntry = null;
-
-if ($billingTableReady) {
-    $stmtRangeEntry = $pdo->prepare("
-        SELECT *
-        FROM farmasi_hospital_billing_entries
-        WHERE unit_code = ?
-          AND service_category = 'range_total'
-          AND billing_date = ?
-          AND service_label = ?
-        ORDER BY id DESC
-        LIMIT 1
-    ");
-    $stmtRangeEntry->execute([$currentUnit, $rangeTo, $rangeEntryLabel]);
-    $rangeBillingEntry = $stmtRangeEntry->fetch(PDO::FETCH_ASSOC) ?: null;
-
-    $stmtEntries = $pdo->prepare("
-        SELECT *
-        FROM farmasi_hospital_billing_entries
-        WHERE unit_code = ?
-          AND service_category = 'range_total'
-          AND billing_date = ?
-          AND service_label = ?
-        ORDER BY id DESC
-    ");
-    $stmtEntries->execute([$currentUnit, $rangeTo, $rangeEntryLabel]);
-    $hospitalEntries = $stmtEntries->fetchAll(PDO::FETCH_ASSOC) ?: [];
 }
 
 $salesDailyMap = [];
@@ -518,29 +404,15 @@ usort($suspiciousRows, static function (array $left, array $right): int {
 });
 
 $dailyRows = [];
-$allDates = array_values(array_unique(array_merge(array_keys($salesDailyMap), array_keys($hospitalDailyMap))));
+$allDates = array_keys($salesDailyMap);
 rsort($allDates);
 foreach ($allDates as $auditDate) {
     $salesDay = $salesDailyMap[$auditDate] ?? ['farmasi_total' => 0, 'tx_count' => 0, 'active_medics' => 0];
-    $hospitalDay = $hospitalDailyMap[$auditDate] ?? ['hospital_billing_total' => 0, 'expected_pharmacy_total' => 0, 'entry_count' => 0];
-    $referenceAmount = (int)($hospitalDay['expected_pharmacy_total'] ?? 0);
-    if ($referenceAmount <= 0) {
-        $referenceAmount = (int)($hospitalDay['hospital_billing_total'] ?? 0);
-    }
-
     $farmasiTotal = (int)($salesDay['farmasi_total'] ?? 0);
-    $gapAmount = $referenceAmount > 0 ? ($referenceAmount - $farmasiTotal) : 0;
-    $ratio = $referenceAmount > 0 ? (($farmasiTotal / $referenceAmount) * 100) : null;
 
     $dailyRows[] = [
         'audit_date' => $auditDate,
         'farmasi_total' => $farmasiTotal,
-        'hospital_billing_total' => (int)($hospitalDay['hospital_billing_total'] ?? 0),
-        'expected_pharmacy_total' => (int)($hospitalDay['expected_pharmacy_total'] ?? 0),
-        'reference_amount' => $referenceAmount,
-        'gap_amount' => $gapAmount,
-        'ratio' => $ratio,
-        'entry_count' => (int)($hospitalDay['entry_count'] ?? 0),
         'tx_count' => (int)($salesDay['tx_count'] ?? 0),
         'active_medics' => (int)($salesDay['active_medics'] ?? 0),
         'suspicious_score_total' => (int)($suspiciousByDateScore[$auditDate] ?? 0),
@@ -603,16 +475,12 @@ if ($focusDate !== '' && $focusMedicId > 0) {
     $focusDetailRows = $stmtDetail->fetchAll(PDO::FETCH_ASSOC) ?: [];
 }
 
-$summaryHospitalBilling = 0;
-$summaryReferenceAmount = 0;
 $summaryFarmasiRevenue = 0;
 foreach ($dailyRows as $row) {
     $summaryFarmasiRevenue += (int)$row['farmasi_total'];
 }
-$summaryHospitalBilling = (int)($rangeBillingEntry['hospital_billing_amount'] ?? 0);
-$summaryReferenceAmount = $summaryHospitalBilling;
-$summaryGapAmount = max($summaryHospitalBilling - $summaryFarmasiRevenue, 0);
-$summaryRatio = $summaryReferenceAmount > 0 ? (($summaryFarmasiRevenue / $summaryReferenceAmount) * 100) : null;
+$summaryTxCount = array_sum(array_column($dailyRows, 'tx_count'));
+$summaryMedicDays = array_sum(array_column($dailyRows, 'active_medics'));
 
 $totalSuspiciousScore = 0;
 foreach ($suspiciousRows as $row) {
@@ -620,13 +488,24 @@ foreach ($suspiciousRows as $row) {
 }
 
 foreach ($suspiciousRows as &$row) {
-    $row['reference_amount'] = $summaryReferenceAmount;
-    $row['daily_gap_amount'] = $summaryGapAmount;
-    $row['estimated_loss_amount'] = ($summaryGapAmount > 0 && $totalSuspiciousScore > 0)
-        ? (int)round($summaryGapAmount * ((int)$row['anomaly_score'] / $totalSuspiciousScore))
-        : 0;
+    $row['estimated_loss_amount'] = 0;
 }
 unset($row);
+
+$dutyHoursByMedic = [];
+$dutyHoursError = '';
+try {
+    $dutyReport = ems_duty_hours_request($pdo, 'custom_range', $rangeFrom, $rangeTo);
+    foreach (($dutyReport['rows'] ?? []) as $dutyRow) {
+        $medicId = (int)($dutyRow['registered_staff']['id'] ?? 0);
+        if ($medicId > 0) {
+            $dutyHoursByMedic[$medicId] = ($dutyHoursByMedic[$medicId] ?? 0) + (int)($dutyRow['total_seconds'] ?? 0);
+        }
+    }
+} catch (Throwable $e) {
+    $dutyHoursError = $e->getMessage();
+    error_log('Farmasi billing audit duty hours: ' . $e->getMessage());
+}
 
 $focusRow = null;
 if ($focusDate !== '' && $focusMedicId > 0) {
@@ -660,6 +539,7 @@ if (($_GET['ajax'] ?? '') === 'review_detail') {
             'level_label' => (string)($focusRow['level_meta']['label'] ?? '-'),
             'level_class' => (string)($focusRow['level_meta']['class'] ?? 'badge-secondary'),
             'anomaly_score' => (int)$focusRow['anomaly_score'],
+            'suspicious_tx_count' => (int)$focusRow['diff_consumer_lt10'] + (int)$focusRow['diff_consumer_10_59'] + (int)$focusRow['same_package_1_5m'],
             'estimated_loss_amount' => (int)($focusRow['estimated_loss_amount'] ?? 0),
             'estimated_loss_label' => farmasiAuditMoney((int)($focusRow['estimated_loss_amount'] ?? 0)),
             'batch_event_count' => (int)$focusRow['batch_event_count'],
@@ -729,10 +609,10 @@ usort($topMedics, static function (array $left, array $right): int {
 <section class="content">
     <div class="page page-shell-md">
         <div class="card">
-            <div class="card-header-between">
+        <div class="card-header-between">
                 <div>
                     <h1 class="page-title">Audit Billing Farmasi</h1>
-                    <p class="page-subtitle">Cross-check pemasukan rumah sakit terhadap transaksi farmasi penuh, ranking anomali medis, dan tindak lanjut investigasi per tanggal.</p>
+                    <p class="page-subtitle">Pemasukan farmasi otomatis, pola transaksi yang perlu ditinjau, jam duty medis, dan tindak lanjut investigasi per tanggal.</p>
                 </div>
                 <div class="badge-info"><?= htmlspecialchars($currentHospitalName) ?></div>
             </div>
@@ -745,9 +625,9 @@ usort($topMedics, static function (array $left, array $right): int {
             <div class="alert alert-danger mb-4"><?= htmlspecialchars((string)$error, ENT_QUOTES, 'UTF-8') ?></div>
         <?php endforeach; ?>
 
-        <?php if (!$billingTableReady || !$reviewTableReady): ?>
+        <?php if (!$reviewTableReady): ?>
             <div class="alert alert-warning mb-4">
-                Jalankan SQL [`docs/sql/38_2026-05-16_farmasi_billing_audit.sql`](/d:/Project/Web/ems2/docs/sql/38_2026-05-16_farmasi_billing_audit.sql:1) agar form pemasukan rumah sakit dan review investigasi dapat dipakai penuh.
+                Tabel review audit farmasi belum tersedia. Fitur penyimpanan review investigasi belum dapat digunakan.
             </div>
         <?php endif; ?>
 
@@ -781,73 +661,20 @@ usort($topMedics, static function (array $left, array $right): int {
             </form>
         </div>
 
-        <div class="grid gap-4 md:grid-cols-4 mb-4">
-            <div class="card">
-                <div class="meta-text">Pemasukan Rumah Sakit</div>
-                <div class="text-2xl font-bold text-slate-900 mt-2"><?= farmasiAuditMoney($summaryHospitalBilling) ?></div>
-                <div class="helper-note mt-2">Nilai final untuk rentang audit `<?= htmlspecialchars($rangeFrom, ENT_QUOTES, 'UTF-8') ?> s.d. <?= htmlspecialchars($rangeTo, ENT_QUOTES, 'UTF-8') ?>`.</div>
-            </div>
-            <div class="card">
-                <div class="meta-text">Pembanding Audit</div>
-                <div class="text-2xl font-bold text-slate-900 mt-2"><?= farmasiAuditMoney($summaryReferenceAmount) ?></div>
-                <div class="helper-note mt-2">Menggunakan pemasukan rumah sakit sebagai acuan pembanding.</div>
-            </div>
-            <div class="card">
-                <div class="meta-text">Realisasi Farmasi</div>
-                <div class="text-2xl font-bold text-slate-900 mt-2"><?= farmasiAuditMoney($summaryFarmasiRevenue) ?></div>
-                <div class="helper-note mt-2">
-                    <?= $summaryRatio !== null ? 'Rasio ' . farmasiAuditPercent($summaryRatio) . ' terhadap pemasukan rumah sakit pada rentang ini.' : 'Belum ada input pemasukan rumah sakit untuk rentang ini.' ?>
-                </div>
-            </div>
-            <div class="card">
-                <div class="meta-text">Potensi Gap Audit</div>
-                <div class="text-2xl font-bold text-red-600 mt-2"><?= farmasiAuditMoney($summaryGapAmount) ?></div>
-                <div class="helper-note mt-2"><?= count($suspiciousRows) ?> medic-date janggal dalam periode ini.</div>
-            </div>
+        <div class="grid gap-4 md:grid-cols-3 mb-4">
+            <div class="card"><div class="meta-text">Pemasukan Farmasi Otomatis</div><div class="text-2xl font-bold text-slate-900 mt-2"><?= farmasiAuditMoney($summaryFarmasiRevenue) ?></div><div class="helper-note mt-2">SUM(sales.price), <?= htmlspecialchars($rangeFrom, ENT_QUOTES, 'UTF-8') ?> s.d. <?= htmlspecialchars($rangeTo, ENT_QUOTES, 'UTF-8') ?>.</div></div>
+            <div class="card"><div class="meta-text">Transaksi Farmasi</div><div class="text-2xl font-bold text-slate-900 mt-2"><?= number_format($summaryTxCount) ?></div><div class="helper-note mt-2">Total transaksi pada rentang yang dipilih.</div></div>
+            <div class="card"><div class="meta-text">Medis Aktif per Hari</div><div class="text-2xl font-bold text-slate-900 mt-2"><?= number_format($summaryMedicDays) ?></div><div class="helper-note mt-2">Jumlah medis aktif harian; orang yang sama di hari berbeda dihitung kembali.</div></div>
         </div>
 
-        <div class="grid gap-4 xl:grid-cols-[1.05fr_1.6fr]">
+        <div class="space-y-4">
             <div class="space-y-4">
-                <div class="card">
-                    <div class="card-header">
-                        <?= ems_icon('banknotes', 'h-5 w-5') ?>
-                        <span>Input Pemasukan Rumah Sakit</span>
-                    </div>
-                    <div class="helper-note mb-4">Masukkan hasil akhir pemasukan rumah sakit untuk rentang audit aktif `<?= htmlspecialchars($rangeFrom, ENT_QUOTES, 'UTF-8') ?> s.d. <?= htmlspecialchars($rangeTo, ENT_QUOTES, 'UTF-8') ?>`. Jika sudah ada, form ini akan memperbarui nilai yang lama.</div>
-
-                    <form method="post" class="space-y-4">
-                        <?php echo csrfField(); ?>
-                        <input type="hidden" name="save_hospital_billing_entry" value="1">
-
-                        <div class="form-group">
-                            <label>Rentang Audit Aktif</label>
-                            <input type="text" value="<?= htmlspecialchars($rangeFrom . ' s.d. ' . $rangeTo, ENT_QUOTES, 'UTF-8') ?>" disabled>
-                        </div>
-
-                        <div class="form-group">
-                            <label for="hospital_billing_amount">Total Pemasukan Rumah Sakit</label>
-                            <input type="text" id="hospital_billing_amount" name="hospital_billing_amount" inputmode="numeric" value="<?= htmlspecialchars($rangeBillingEntry ? number_format((int)$rangeBillingEntry['hospital_billing_amount'], 0, '', '.') : '', ENT_QUOTES, 'UTF-8') ?>" placeholder="Contoh: 2.000.000" <?= $billingTableReady ? '' : 'disabled' ?> required>
-                        </div>
-
-                        <div class="form-group">
-                            <label for="source_reference">Sumber / Referensi</label>
-                            <input type="text" id="source_reference" name="source_reference" value="<?= htmlspecialchars((string)($rangeBillingEntry['source_reference'] ?? ''), ENT_QUOTES, 'UTF-8') ?>" placeholder="Contoh: rumah sakit" <?= $billingTableReady ? '' : 'disabled' ?>>
-                        </div>
-
-                        <div class="form-group">
-                            <label for="notes">Catatan Manual</label>
-                            <textarea id="notes" name="notes" rows="3" placeholder="Contoh: billing mingguan rumah sakit" <?= $billingTableReady ? '' : 'disabled' ?>><?= htmlspecialchars((string)($rangeBillingEntry['notes'] ?? ''), ENT_QUOTES, 'UTF-8') ?></textarea>
-                        </div>
-
-                        <button type="submit" class="btn-primary" <?= $billingTableReady ? '' : 'disabled' ?>><?= $rangeBillingEntry ? 'Perbarui Pemasukan Rumah Sakit' : 'Simpan Pemasukan Rumah Sakit' ?></button>
-                    </form>
-                </div>
-
                 <div class="card">
                     <div class="card-header">
                         <?= ems_icon('exclamation-triangle', 'h-5 w-5') ?>
                         <span>Top Medis Janggal</span>
                     </div>
+                    <div class="helper-note mb-3"><?= $dutyHoursError === '' ? 'Jam duty mencakup rentang tanggal filter.' : 'Data jam duty tidak tersedia saat ini; periksa konfigurasi koneksi/API absensi.' ?></div>
                     <div class="table-wrapper">
                         <table class="table-custom" data-auto-datatable="true" data-dt-page-length="10" data-dt-order="[[2,&quot;desc&quot;]]">
                             <thead>
@@ -855,7 +682,7 @@ usort($topMedics, static function (array $left, array $right): int {
                                     <th>Medis</th>
                                     <th>Hari Janggal</th>
                                     <th>Skor</th>
-                                    <th>Estimasi Kerugian</th>
+                                    <th>Jam Duty Periode</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -867,7 +694,7 @@ usort($topMedics, static function (array $left, array $right): int {
                                         </td>
                                         <td><?= (int)$medic['audit_days'] ?></td>
                                         <td><span class="badge-danger"><?= (int)$medic['anomaly_score'] ?></span></td>
-                                        <td><?= farmasiAuditMoney((int)$medic['estimated_loss_amount']) ?></td>
+                                        <td><?= isset($dutyHoursByMedic[(int)$medic['medic_user_id']]) ? farmasiAuditDuration($dutyHoursByMedic[(int)$medic['medic_user_id']]) : 'Tidak tersedia' ?></td>
                                     </tr>
                                 <?php endforeach; ?>
                                 <?php if ($topMedics === []): ?>
@@ -885,7 +712,8 @@ usort($topMedics, static function (array $left, array $right): int {
                     </div>
                     <div class="space-y-2 text-sm text-slate-700">
                         <div>`Skor = (<10 detik x 12) + (10-59 detik x 5) + (1-5 menit paket sama x 3) + (batch same-second x 18) + (max rows same-second x 2)`</div>
-                        <div>`Estimasi kerugian medis = gap harian positif x (skor medis / total skor janggal hari itu)`</div>
+                        <div>Jam duty ditampilkan dari laporan absensi Medical Center untuk rentang filter, dipadankan ke akun medis yang terdaftar.</div>
+                        <div>Jam duty adalah konteks pemeriksaan dan tidak membuktikan pelanggaran. Nilai gap tidak dihitung karena sumber pemasukan audit dan pembandingnya sama-sama transaksi farmasi.</div>
                         <div>Same-consumer same-second tidak langsung dianggap curang karena bisa berasal dari satu submit multi-paket, tetapi tetap ditampilkan untuk verifikasi manual.</div>
                     </div>
                 </div>
@@ -948,14 +776,14 @@ usort($topMedics, static function (array $left, array $right): int {
                         <span>Ranking Audit Medis per Tanggal</span>
                     </div>
                     <div class="table-wrapper">
-                        <table class="table-custom" data-auto-datatable="true" data-dt-page-length="10" data-dt-order="[[2,&quot;desc&quot;],[4,&quot;desc&quot;],[0,&quot;desc&quot;]]">
+                        <table class="table-custom" data-auto-datatable="true" data-dt-page-length="10" data-dt-order="[[3,&quot;desc&quot;],[0,&quot;desc&quot;]]">
                             <thead>
                                 <tr>
                                     <th>Tanggal</th>
                                     <th>Medis</th>
+                                    <th>Jam Duty Periode</th>
                                     <th>Level</th>
                                     <th>Pola</th>
-                                    <th>Kerugian Estimasi</th>
                                     <th>Tindak Lanjut</th>
                                 </tr>
                             </thead>
@@ -968,6 +796,7 @@ usort($topMedics, static function (array $left, array $right): int {
                                             <strong><?= htmlspecialchars((string)$row['medic_name'], ENT_QUOTES, 'UTF-8') ?></strong>
                                             <div class="meta-text"><?= (int)$row['tx_count'] ?> transaksi, omzet <?= farmasiAuditMoney((int)$row['farmasi_amount']) ?></div>
                                         </td>
+                                        <td><?= isset($dutyHoursByMedic[(int)$row['medic_user_id']]) ? farmasiAuditDuration($dutyHoursByMedic[(int)$row['medic_user_id']]) : 'Tidak tersedia' ?></td>
                                         <td data-order="<?= (int)($row['level_meta']['rank'] ?? 0) ?>">
                                             <span class="<?= htmlspecialchars((string)$row['level_meta']['class'], ENT_QUOTES, 'UTF-8') ?>">
                                                 <?= htmlspecialchars((string)$row['level_meta']['label'], ENT_QUOTES, 'UTF-8') ?>
@@ -979,10 +808,6 @@ usort($topMedics, static function (array $left, array $right): int {
                                             <div>10-59 dtk beda konsumen: <strong><?= (int)$row['diff_consumer_10_59'] ?></strong></div>
                                             <div>1-5 mnt paket sama: <strong><?= (int)$row['same_package_1_5m'] ?></strong></div>
                                             <div>Batch same-second: <strong><?= (int)$row['batch_event_count'] ?></strong> event / <?= (int)$row['batch_row_count'] ?> row</div>
-                                        </td>
-                                        <td>
-                                            <strong class="text-red-600"><?= farmasiAuditMoney((int)$row['estimated_loss_amount']) ?></strong>
-                                            <div class="meta-text">Gap hari itu <?= farmasiAuditMoney((int)$row['daily_gap_amount']) ?></div>
                                         </td>
                                         <td>
                                             <span class="<?= htmlspecialchars($reviewMeta['class'], ENT_QUOTES, 'UTF-8') ?>">
@@ -1002,41 +827,6 @@ usort($topMedics, static function (array $left, array $right): int {
                                 <?php endforeach; ?>
                                 <?php if ($suspiciousRows === []): ?>
                                     <tr><td colspan="6" class="text-center text-slate-500">Belum ada pola transaksi janggal terdeteksi pada rentang audit ini.</td></tr>
-                                <?php endif; ?>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-
-                <div class="card">
-                    <div class="card-header">
-                        <?= ems_icon('archive-box', 'h-5 w-5') ?>
-                        <span>Pemasukan Rumah Sakit Rentang Ini</span>
-                    </div>
-                    <div class="table-wrapper">
-                        <table class="table-custom" data-auto-datatable="true" data-dt-page-length="10" data-dt-order="[[0,&quot;desc&quot;]]">
-                            <thead>
-                                <tr>
-                                    <th>Rentang</th>
-                                    <th>Label</th>
-                                    <th>Pemasukan RS</th>
-                                    <th>Sumber</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                <?php foreach ($hospitalEntries as $entry): ?>
-                                    <tr>
-                                        <td><?= htmlspecialchars($rangeFrom . ' s.d. ' . $rangeTo, ENT_QUOTES, 'UTF-8') ?></td>
-                                        <td>
-                                            <strong><?= htmlspecialchars((string)$entry['service_label'], ENT_QUOTES, 'UTF-8') ?></strong>
-                                            <div class="meta-text"><?= htmlspecialchars((string)($entry['notes'] ?? 'Pemasukan rumah sakit final per rentang audit'), ENT_QUOTES, 'UTF-8') ?></div>
-                                        </td>
-                                        <td><?= farmasiAuditMoney((int)$entry['hospital_billing_amount']) ?></td>
-                                        <td><?= htmlspecialchars((string)($entry['source_reference'] ?? '-'), ENT_QUOTES, 'UTF-8') ?></td>
-                                    </tr>
-                                <?php endforeach; ?>
-                                <?php if ($hospitalEntries === []): ?>
-                                    <tr><td colspan="4" class="text-center text-slate-500">Belum ada pemasukan rumah sakit final untuk rentang ini.</td></tr>
                                 <?php endif; ?>
                             </tbody>
                         </table>
@@ -1073,8 +863,8 @@ usort($topMedics, static function (array $left, array $right): int {
                     <div id="farmasiAuditReviewScore" class="text-xl font-bold text-slate-900 mt-2">0</div>
                 </div>
                 <div class="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                    <div class="meta-text">Estimasi Kerugian</div>
-                    <div id="farmasiAuditReviewLoss" class="text-xl font-bold text-red-600 mt-2">$0</div>
+                    <div class="meta-text">Transaksi Mencurigakan</div>
+                    <div id="farmasiAuditReviewLoss" class="text-xl font-bold text-slate-900 mt-2">0 pola</div>
                 </div>
                 <div class="rounded-2xl border border-slate-200 bg-slate-50 p-4">
                     <div class="meta-text">Batch Same-Second</div>
@@ -1153,7 +943,6 @@ usort($topMedics, static function (array $left, array $right): int {
 document.addEventListener('DOMContentLoaded', function () {
     var rangeSelect = document.getElementById('rangeSelect');
     var customFields = document.querySelectorAll('.filter-custom');
-    var rupiahInput = document.getElementById('hospital_billing_amount');
     var auditReviewModal = document.getElementById('farmasiAuditReviewModal');
     var auditReviewOpenButtons = document.querySelectorAll('.open-audit-review-modal');
     var auditReviewCloseButtons = document.querySelectorAll('[data-close-audit-review-modal]');
@@ -1180,15 +969,6 @@ document.addEventListener('DOMContentLoaded', function () {
         'from' => $rangeFrom,
         'to' => $rangeTo,
     ]), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>;
-
-    function formatRupiah(value) {
-        var digits = String(value || '').replace(/\D+/g, '');
-        if (!digits) {
-            return '';
-        }
-
-        return digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-    }
 
     function syncCustomFields() {
         var isCustom = rangeSelect && rangeSelect.value === 'custom';
@@ -1228,7 +1008,7 @@ document.addEventListener('DOMContentLoaded', function () {
             auditReviewLevel.textContent = '-';
         }
         if (auditReviewScore) auditReviewScore.textContent = '0';
-        if (auditReviewLoss) auditReviewLoss.textContent = '$0';
+        if (auditReviewLoss) auditReviewLoss.textContent = '0 pola';
         if (auditReviewBatch) auditReviewBatch.textContent = '0 event';
         if (auditReviewDateInput) auditReviewDateInput.value = '';
         if (auditReviewMedicIdInput) auditReviewMedicIdInput.value = '';
@@ -1261,7 +1041,7 @@ document.addEventListener('DOMContentLoaded', function () {
             auditReviewLevel.textContent = focus.level_label || '-';
         }
         if (auditReviewScore) auditReviewScore.textContent = String(focus.anomaly_score || 0);
-        if (auditReviewLoss) auditReviewLoss.textContent = focus.estimated_loss_label || '$0';
+        if (auditReviewLoss) auditReviewLoss.textContent = String(focus.suspicious_tx_count || 0) + ' pola';
         if (auditReviewBatch) auditReviewBatch.textContent = String(focus.batch_event_count || 0) + ' event';
         if (auditReviewDateInput) auditReviewDateInput.value = focus.audit_date || '';
         if (auditReviewMedicIdInput) auditReviewMedicIdInput.value = String(focus.medic_user_id || 0);
@@ -1329,16 +1109,6 @@ document.addEventListener('DOMContentLoaded', function () {
     if (rangeSelect) {
         syncCustomFields();
         rangeSelect.addEventListener('change', syncCustomFields);
-    }
-
-    if (rupiahInput) {
-        rupiahInput.addEventListener('input', function () {
-            rupiahInput.value = formatRupiah(rupiahInput.value);
-        });
-
-        if (rupiahInput.value) {
-            rupiahInput.value = formatRupiah(rupiahInput.value);
-        }
     }
 
     auditReviewOpenButtons.forEach(function (button) {
