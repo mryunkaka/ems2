@@ -11,6 +11,7 @@ require_once __DIR__ . '/../auth/position_guard.php';
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../config/date_range.php'; // WAJIB
 require_once __DIR__ . '/../config/helpers.php';    // untuk dollar()
+require_once __DIR__ . '/../config/duty_hours_api.php';
 require_once __DIR__ . '/../assets/design/ui/icon.php';
 
 ems_require_not_trainee_html('Gaji');
@@ -138,6 +139,33 @@ if ($userRole === 'staff') {
 }
 
 $salary = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+// Duty hours are reported by Medical Center for the selected date range.
+$salaryDutySecondsByUserId = [];
+$salaryDutyUnavailable = false;
+try {
+    $dutyReport = ems_duty_hours_request(
+        $pdo,
+        'custom_range',
+        (new DateTimeImmutable($rangeStart))->format('Y-m-d'),
+        (new DateTimeImmutable($rangeEnd))->format('Y-m-d')
+    );
+    foreach ($dutyReport['rows'] as $dutyRow) {
+        $dutyUserId = (int) ($dutyRow['registered_staff']['id'] ?? 0);
+        if ($dutyUserId <= 0) continue;
+        $salaryDutySecondsByUserId[$dutyUserId] = ($salaryDutySecondsByUserId[$dutyUserId] ?? 0) + (int) ($dutyRow['total_seconds'] ?? 0);
+    }
+} catch (Throwable $e) {
+    $salaryDutyUnavailable = true;
+    app_log('Gagal mengambil total jam duty untuk rekap gaji: ' . $e->getMessage());
+}
+
+$salaryDutyFormat = static function (?int $seconds): string {
+    if ($seconds === null) return '-';
+    $hours = intdiv($seconds, 3600);
+    $minutes = intdiv($seconds % 3600, 60);
+    return sprintf('%d jam %02d menit', $hours, $minutes);
+};
 ?>
 
 <section class="content">
@@ -326,6 +354,7 @@ $salary = $stmt->fetchAll(PDO::FETCH_ASSOC);
                             <th>Nama</th>
                             <th>Jabatan</th>
                             <th>Periode</th>
+                            <th>Total Jam Duty</th>
                             <th>Bonus</th>
                             <th>Status</th>
                             <th>Dibayar Oleh</th>
@@ -346,6 +375,7 @@ $salary = $stmt->fetchAll(PDO::FETCH_ASSOC);
                                     -
                                     <?= date('d M Y', strtotime($row['period_end'])) ?>
                                 </td>
+                                <td><?= $salaryDutyUnavailable ? 'Tidak tersedia' : htmlspecialchars($salaryDutyFormat(isset($salaryDutySecondsByUserId[(int) $row['medic_user_id']]) ? $salaryDutySecondsByUserId[(int) $row['medic_user_id']] : 0), ENT_QUOTES, 'UTF-8') ?></td>
                                 <td>$ <?= number_format($row['bonus_40']) ?></td>
 
                                 <td>
@@ -385,7 +415,7 @@ $salary = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
                     <tfoot>
                         <tr>
-                            <th colspan="4" class="table-align-right font-semibold">
+                            <th colspan="5" class="table-align-right font-semibold">
                                 TOTAL :
                             </th>
                             <th id="totalBonus">0</th>

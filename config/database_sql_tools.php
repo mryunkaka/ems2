@@ -17,37 +17,28 @@ function ems_database_sql_quote_identifier(string $identifier): string
 
 function ems_database_sql_order_create_statements(array $createByName): array
 {
-    $dependencies = [];
+    $tables = [];
+    $constraints = [];
     foreach ($createByName as $key => $statement) {
-        $dependencies[$key] = [];
-        if (preg_match_all('/\\bREFERENCES\\s+(`(?:``|[^`])+`|[A-Za-z0-9_$]+)/i', $statement, $matches)) {
-            foreach ($matches[1] as $reference) {
-                $parent = strtolower(trim(str_replace('``', '`', $reference), '`'));
-                if ($parent !== $key) $dependencies[$key][$parent] = true;
-            }
-        }
-    }
-
-    $ordered = [];
-    $remaining = $dependencies;
-    while ($remaining !== []) {
-        $ready = [];
-        foreach ($remaining as $table => $parents) {
-            foreach (array_keys($parents) as $parent) {
-                if (!array_key_exists($parent, $dependencies)) {
+        $tableName = ems_database_sql_table_name($statement, 'CREATE TABLE') ?? $key;
+        if (preg_match_all('/,\s*(?:CONSTRAINT\s+(`(?:``|[^`])+`|[A-Za-z0-9_$]+)\s+)?FOREIGN\s+KEY\s*(?:`(?:``|[^`])+`|[A-Za-z0-9_$]+)?\s*\([^)]*\)\s+REFERENCES\s+(`(?:``|[^`])+`|[A-Za-z0-9_$]+)\s*\([^)]*\)(?:\s+ON\s+DELETE\s+(?:CASCADE|RESTRICT|NO\s+ACTION|SET\s+NULL|SET\s+DEFAULT))?(?:\s+ON\s+UPDATE\s+(?:CASCADE|RESTRICT|NO\s+ACTION|SET\s+NULL|SET\s+DEFAULT))?/i', $statement, $matches, PREG_SET_ORDER)) {
+            foreach ($matches as $match) {
+                $parent = strtolower(trim(str_replace('``', '`', $match[2]), '`'));
+                if (!array_key_exists($parent, $createByName)) {
                     throw new RuntimeException('Dump memiliki foreign key ke tabel yang tidak ikut disertakan: ' . $parent . '.');
                 }
+                $constraints[] = ['table' => $tableName, 'clause' => ltrim(trim($match[0]), ',')];
+                $statement = substr_replace($statement, '', strpos($statement, $match[0]), strlen($match[0]));
             }
-            if (array_diff_key($parents, array_fill_keys($ordered, true)) === []) $ready[] = $table;
         }
-        if ($ready === []) throw new RuntimeException('Dump memiliki relasi tabel melingkar yang tidak dapat dipulihkan dengan aman.');
-        sort($ready, SORT_STRING);
-        foreach ($ready as $table) {
-            $ordered[] = $table;
-            unset($remaining[$table]);
-        }
+        $statement = preg_replace('/,\s*\)/', ')', $statement) ?? $statement;
+        $tables[] = $statement;
     }
-    return array_map(static fn(string $table): string => $createByName[$table], $ordered);
+
+    foreach ($constraints as $constraint) {
+        $tables[] = 'ALTER TABLE ' . ems_database_sql_quote_identifier($constraint['table']) . ' ADD ' . $constraint['clause'];
+    }
+    return $tables;
 }
 
 function ems_database_sql_write(PDO $pdo, string $path): void
