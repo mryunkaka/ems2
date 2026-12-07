@@ -9,11 +9,58 @@ function ems_duty_hours_name_key(?string $name): string
     return mb_strtoupper(trim(preg_replace('/[^\pL\pN]+/u', ' ', $name) ?? ''), 'UTF-8');
 }
 
-function ems_duty_hours_request(PDO $pdo, string $period, string $startDate = '', string $endDate = '', bool $includeUnmatched = false): array
+function ems_duty_hours_check_homepage(): array
+{
+    $curl = curl_init('https://medicalcenterime.my.id/');
+    if ($curl === false) {
+        return ['available' => false, 'status' => 0, 'error' => 'Tidak dapat menyiapkan pemeriksaan homepage.'];
+    }
+
+    $options = [
+        CURLOPT_RETURNTRANSFER => false,
+        CURLOPT_WRITEFUNCTION => static function ($handle, string $chunk): int {
+            return strlen($chunk);
+        },
+        CURLOPT_CONNECTTIMEOUT => 3,
+        CURLOPT_TIMEOUT => 5,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_MAXREDIRS => 3,
+        CURLOPT_NOSIGNAL => true,
+        CURLOPT_USERAGENT => 'Roxwood-EMS health check',
+    ];
+    $caBundle = emsFindCaBundlePath();
+    if ($caBundle !== null) $options[CURLOPT_CAINFO] = $caBundle;
+    curl_setopt_array($curl, $options);
+
+    $result = curl_exec($curl);
+    $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+    $error = curl_error($curl);
+    curl_close($curl);
+
+    return [
+        'available' => $result !== false && $status >= 200 && $status < 400,
+        'status' => $status,
+        'error' => $error,
+    ];
+}
+
+function ems_duty_hours_request(PDO &$pdo, string $period, string $startDate = '', string $endDate = '', bool $includeUnmatched = false): array
 {
     $apiKey = trim((string) ems_env('EMS_DUTY_HOURS_API_KEY', ''));
     if ($apiKey === '') {
         throw new RuntimeException('API key laporan absensi belum dikonfigurasi di server.');
+    }
+
+    $homepage = ems_duty_hours_check_homepage();
+    if (!$homepage['available']) {
+        if (function_exists('ems_reconnect_database_if_needed')) {
+            ems_reconnect_database_if_needed($pdo);
+        }
+
+        $reason = $homepage['error'] !== ''
+            ? ' ' . $homepage['error']
+            : ($homepage['status'] > 0 ? ' HTTP ' . $homepage['status'] . '.' : '');
+        throw new RuntimeException('Homepage Medical Center tidak tersedia; request duty hours dihentikan.' . $reason);
     }
 
     $query = ['period' => $period, 'per_page' => 1000];
@@ -41,6 +88,11 @@ function ems_duty_hours_request(PDO $pdo, string $period, string $startDate = ''
     $status = (int) curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
     $error = curl_error($curl);
     curl_close($curl);
+
+    // Permintaan eksternal dapat membuat koneksi MariaDB yang menganggur kedaluwarsa.
+    if (function_exists('ems_reconnect_database_if_needed')) {
+        ems_reconnect_database_if_needed($pdo);
+    }
 
     if ($body === false || $status < 200 || $status >= 300) {
         throw new RuntimeException('Gagal mengambil data absensi dari Medical Center.' . ($error !== '' ? ' ' . $error : ''));
