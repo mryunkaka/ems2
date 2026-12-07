@@ -348,29 +348,14 @@ $stmtCurrentUser = $pdo->prepare("
 $stmtCurrentUser->execute([$userId]);
 $currentUserProfile = $stmtCurrentUser->fetch(PDO::FETCH_ASSOC) ?: [];
 
-$monthlyDutyLabel = 'Tidak tersedia';
+$monthlyDutyLabel = 'Memuat…';
 $monthlyDutyRangeLabel = '';
 $monthStart = new DateTimeImmutable('first day of this month');
 $monthEnd = new DateTimeImmutable('last day of this month');
 $monthNames = [1 => 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 $monthlyDutyRangeLabel = $monthStart->format('j') . '–' . $monthEnd->format('j') . ' ' . $monthNames[(int) $monthStart->format('n')];
-try {
-    $monthlyDutyReport = ems_duty_hours_request(
-        $pdo,
-        'custom_range',
-        $monthStart->format('Y-m-d'),
-        $monthEnd->format('Y-m-d')
-    );
-    foreach ($monthlyDutyReport['rows'] as $dutyRow) {
-        if ((int) ($dutyRow['registered_staff']['id'] ?? 0) === $userId) {
-            $monthlyDutyLabel = (string) ($dutyRow['formatted_duty_time'] ?? formatDuration((int) ($dutyRow['total_seconds'] ?? 0)));
-            break;
-        }
-    }
-    if ($monthlyDutyLabel === 'Tidak tersedia') $monthlyDutyLabel = '0j 0m';
-} catch (Throwable $e) {
-    app_log('Gagal mengambil jam duty bulanan untuk user ' . $userId . ': ' . $e->getMessage());
-}
+// Laporan eksternal diambil setelah halaman tampil agar gangguan Medical Center
+// tidak menahan render seluruh dashboard farmasi.
 
 $missingProfileFields = [];
 if (empty($currentUserProfile['tanggal_masuk'])) {
@@ -1445,12 +1430,15 @@ $stmtDailyTotals = $pdo->prepare("
            COALESCE(SUM(qty_ifaks),0)      AS total_ifaks,
            COALESCE(SUM(qty_painkiller),0) AS total_painkiller
     FROM sales
-    WHERE DATE(created_at) = :today
+    WHERE created_at >= :today_start AND created_at < :tomorrow_start
       " . ($salesHasUnitCode ? " AND unit_code = :unit_code" : "") . "
       " . ($salesHasCooperationColumns ? " AND COALESCE(cooperation_claimed_free, 0) = 0" : "") . "
     GROUP BY consumer_name
 ");
-$dailyTotalsParams = [':today' => $todayDate];
+$dailyTotalsParams = [
+    ':today_start' => $todayDate . ' 00:00:00',
+    ':tomorrow_start' => $farmasiNow->modify('+1 day')->format('Y-m-d') . ' 00:00:00',
+];
 if ($salesHasUnitCode) {
     $dailyTotalsParams[':unit_code'] = $effectiveUnit;
 }
@@ -1481,11 +1469,14 @@ $stmtDailyDetail = $pdo->prepare("
            qty_bandage, qty_ifaks, qty_painkiller
            " . ($salesHasCooperationColumns ? ", COALESCE(cooperation_claimed_free, 0) AS cooperation_claimed_free" : ", 0 AS cooperation_claimed_free") . "
     FROM sales
-    WHERE DATE(created_at) = :today
+    WHERE created_at >= :today_start AND created_at < :tomorrow_start
       " . ($salesHasUnitCode ? " AND unit_code = :unit_code" : "") . "
     ORDER BY created_at ASC
 ");
-$dailyDetailParams = [':today' => $todayDate];
+$dailyDetailParams = [
+    ':today_start' => $todayDate . ' 00:00:00',
+    ':tomorrow_start' => $farmasiNow->modify('+1 day')->format('Y-m-d') . ' 00:00:00',
+];
 if ($salesHasUnitCode) {
     $dailyDetailParams[':unit_code'] = $effectiveUnit;
 }
@@ -1791,7 +1782,7 @@ if (!empty($_SESSION['user_rh']['id'])) {
             COALESCE(SUM(price),0) AS total_harga,
             FLOOR(COALESCE(SUM(price),0) * 0.4) AS bonus_40
         FROM sales
-        WHERE DATE(created_at) = CURDATE()
+        WHERE created_at >= CURDATE() AND created_at < CURDATE() + INTERVAL 1 DAY
           AND medic_user_id = :uid
           " . ($salesHasUnitCode ? " AND unit_code = :unit_code" : "") . "
     ");
@@ -2880,7 +2871,7 @@ include __DIR__ . '/../partials/sidebar.php';
                         </p>
                         <p class="muted-copy-tight">
                             Jam duty <?= htmlspecialchars($monthlyDutyRangeLabel, ENT_QUOTES, 'UTF-8') ?>:
-                            <strong><?= htmlspecialchars($monthlyDutyLabel, ENT_QUOTES, 'UTF-8') ?></strong>
+                            <strong id="monthlyDutyValue" data-user-id="<?= $userId ?>"><?= htmlspecialchars($monthlyDutyLabel, ENT_QUOTES, 'UTF-8') ?></strong>
                         </p>
                     </div>
                 </div>
@@ -3152,6 +3143,22 @@ include __DIR__ . '/../partials/sidebar.php';
     </div>
 
     <script>
+        document.addEventListener('DOMContentLoaded', function() {
+            const dutyValue = document.getElementById('monthlyDutyValue');
+            if (!dutyValue) return;
+            fetch(window.emsUrl('/ajax/farmasi_monthly_duty.php'), {
+                credentials: 'same-origin', cache: 'no-store'
+            }).then(function(response) {
+                if (!response.ok) throw new Error('Duty report unavailable');
+                return response.json();
+            }).then(function(payload) {
+                dutyValue.textContent = payload && payload.success && typeof payload.label === 'string'
+                    ? payload.label : 'Tidak tersedia';
+            }).catch(function() {
+                dutyValue.textContent = 'Tidak tersedia';
+            });
+        });
+
         //Global
         function normalizeName(str) {
             return (str || '')
@@ -4535,6 +4542,7 @@ include __DIR__ . '/../partials/sidebar.php';
             const consumerInput = document.querySelector('input[name="consumer_name"]');
             if (consumerInput) {
                 let isConsumerInputComposing = false;
+                let consumerInputFrame = 0;
 
                 function syncConsumerInputState(options) {
                     const settings = options || {};
@@ -4578,8 +4586,12 @@ include __DIR__ . '/../partials/sidebar.php';
                         return;
                     }
 
-                    syncConsumerInputState({
-                        normalizeInput: false
+                    if (consumerInputFrame) cancelAnimationFrame(consumerInputFrame);
+                    consumerInputFrame = requestAnimationFrame(function() {
+                        consumerInputFrame = 0;
+                        syncConsumerInputState({
+                            normalizeInput: false
+                        });
                     });
                 });
 
