@@ -1750,15 +1750,53 @@ function ems_disciplinary_recommendation_label(string $recommendation): string
     };
 }
 
-function ems_disciplinary_point_reduction_options(): array
+function ems_disciplinary_point_reduction_options(?PDO $connection = null): array
 {
-    return [
+    static $cachedOptions = null;
+    if (is_array($cachedOptions)) {
+        return $cachedOptions;
+    }
+
+    $options = [
         'social_service' => ['label' => 'Kegiatan sosial', 'points' => 2],
-        'assistant_minor' => ['label' => 'Asisten tindakan minor', 'points' => 4],
-        'assistant_major' => ['label' => 'Asisten tindakan mayor', 'points' => 6],
-        'dpjp_minor' => ['label' => 'DPJP operasi minor', 'points' => 8],
-        'dpjp_major' => ['label' => 'DPJP operasi mayor', 'points' => 10],
+        'assistant_minor' => ['label' => 'Asisten tindakan minor', 'points' => 2],
+        'assistant_major' => ['label' => 'Asisten tindakan mayor', 'points' => 4],
+        'dpjp_minor' => ['label' => 'DPJP operasi minor', 'points' => 6],
+        'dpjp_major' => ['label' => 'DPJP operasi mayor', 'points' => 8],
     ];
+
+    if (!$connection instanceof PDO) {
+        global $pdo;
+        $connection = $pdo ?? null;
+    }
+
+    if ($connection instanceof PDO && ems_table_exists($connection, 'disciplinary_medical_reduction_settings')) {
+        try {
+            $stmt = $connection->query('SELECT reduction_type, reduction_points FROM disciplinary_medical_reduction_settings');
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) ?: [] as $row) {
+                $type = (string) ($row['reduction_type'] ?? '');
+                if (isset($options[$type])) {
+                    $options[$type]['points'] = max(0, (int) ($row['reduction_points'] ?? $options[$type]['points']));
+                }
+            }
+        } catch (Throwable $error) {
+            // Keep safe defaults if a deployment has not applied the settings migration yet.
+        }
+    }
+
+    $cachedOptions = $options;
+    return $cachedOptions;
+}
+
+function ems_current_user_can_manage_disciplinary_medical_reductions(): bool
+{
+    $user = $_SESSION['user_rh'] ?? [];
+    if (ems_current_user_is_programmer_roxwood()) {
+        return true;
+    }
+
+    return ems_normalize_division($user['division'] ?? '') === 'Disciplinary Committee'
+        && ems_is_manager_plus_role((string) ($user['role'] ?? ''));
 }
 
 function ems_disciplinary_point_reduction_label(string $reductionType): string

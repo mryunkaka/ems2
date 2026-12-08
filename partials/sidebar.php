@@ -149,6 +149,9 @@ if (ems_can_access_division_menu($division, 'Disciplinary Committee')) {
         sidebarItem('/dashboard/disciplinary_cases.php', 'disciplinary_cases.php', 'Disciplinary Cases', 'document-text'),
         sidebarItem('/dashboard/disciplinary_point_reduction_validation.php', 'disciplinary_point_reduction_validation.php', 'Validasi Pengurangan Poin', 'check-circle'),
     ];
+    if (ems_current_user_can_manage_disciplinary_medical_reductions()) {
+        $groupedNav['Disciplinary Committee'][] = sidebarItem('/dashboard/disciplinary_medical_reduction_settings.php', 'disciplinary_medical_reduction_settings.php', 'Nilai Otomatis Rekam Medis', 'cog-6-tooth');
+    }
 }
 
 if (ems_can_access_division_menu($division, 'General Affair')) {
