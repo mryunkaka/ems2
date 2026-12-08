@@ -3254,6 +3254,7 @@ include __DIR__ . '/../partials/sidebar.php';
         const CONSUMER_HISTORY_SUMMARY = <?= json_encode($allConsumerSummaryJS, JSON_UNESCAPED_UNICODE); ?>;
         const CONSUMER_BLACKLIST = <?= json_encode($consumerBlacklistMap, JSON_UNESCAPED_UNICODE); ?>;
         const TODAY_CONSUMER_NAMES = <?= json_encode(array_values($todayConsumerNamesJS), JSON_UNESCAPED_UNICODE); ?>;
+        const TODAY_CONSUMER_NAME_KEYS = new Set(TODAY_CONSUMER_NAMES.map(normalizeName));
         const FARMASI_NEXT_MIDNIGHT_LABEL = <?= json_encode($farmasiNextMidnightLabel, JSON_UNESCAPED_UNICODE); ?>;
         const FARMASI_NEXT_MIDNIGHT_MS = <?= (int)$farmasiNextMidnightTimestamp ?>;
         const FARMASI_SERVER_CLOCK_OFFSET_MS = <?= (int)$farmasiServerNowTimestamp ?> - Date.now();
@@ -3861,9 +3862,7 @@ include __DIR__ . '/../partials/sidebar.php';
 
                 const key = getConsumerIdentityKey(cname);
                 detail = DAILY_DETAIL[key] || [];
-                exactBoughtToday = TODAY_CONSUMER_NAMES.some(function(name) {
-                    return normalizeName(name) === normalizeName(cname);
-                });
+                exactBoughtToday = TODAY_CONSUMER_NAME_KEYS.has(normalizeName(cname));
                 similarHistoricalNames = findSimilarConsumers(cname, EXISTING_CONSUMERS)
                     .filter(function(name) {
                         return normalizeName(name) !== normalizeName(cname);
