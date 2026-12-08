@@ -27,6 +27,12 @@ cronLog('CRON SYNC START');
 // Load koneksi database
 // -----------------------------------------------------
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../config/api_controls.php';
+
+if (!ems_external_api_is_enabled('google_sheets', $pdo)) {
+    cronLog('SKIP: Integrasi Google Sheets dinonaktifkan administrator.');
+    exit(0);
+}
 
 // -----------------------------------------------------
 // Spreadsheet config

@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/curl_ca_bundle.php';
+require_once __DIR__ . '/api_controls.php';
 
 if (!function_exists('ems_medical_center_api_url')) {
     function ems_medical_center_api_url(): string
@@ -90,6 +91,9 @@ if (!function_exists('ems_medical_center_photo_url')) {
 if (!function_exists('ems_medical_center_request_json')) {
     function ems_medical_center_request_json(string $url): array
     {
+        if (!ems_external_api_is_enabled('medical_center')) {
+            throw new RuntimeException('Integrasi API Medical Center sedang dinonaktifkan oleh administrator.');
+        }
         $apiKey = ems_medical_center_api_key();
         if ($apiKey === '') {
             throw new RuntimeException('Medical Center API key belum dikonfigurasi server.');

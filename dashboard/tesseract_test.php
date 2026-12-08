@@ -2,7 +2,9 @@
 session_start();
 
 require_once __DIR__ . '/../auth/auth_guard.php';
+require_once __DIR__ . '/../config/api_controls.php';
 require_once __DIR__ . '/../assets/design/ui/icon.php';
+$ocrApiEnabled = ems_external_api_is_enabled('ocr', $pdo ?? null);
 
 $pageTitle = 'Tesseract Test';
 
@@ -14,6 +16,10 @@ include __DIR__ . '/../partials/sidebar.php';
     <div class="page page-shell">
         <h1 class="page-title">Tesseract OCR Test</h1>
         <p class="page-subtitle">Halaman uji terpisah untuk mencoba OCR berbasis Tesseract.js langsung di browser.</p>
+
+        <?php if (!$ocrApiEnabled): ?>
+            <div class="notice-box notice-warning" style="display:block;">Integrasi OCR sedang dinonaktifkan administrator.</div>
+        <?php endif; ?>
 
         <div class="card card-section">
             <div class="card-header">Status</div>
@@ -122,6 +128,7 @@ include __DIR__ . '/../partials/sidebar.php';
     </div>
 </section>
 
+<?php if ($ocrApiEnabled): ?>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
 <script>
     (function() {
@@ -673,5 +680,6 @@ include __DIR__ . '/../partials/sidebar.php';
         resetAll();
     })();
 </script>
+<?php endif; ?>
 
 <?php include __DIR__ . '/../partials/footer.php'; ?>

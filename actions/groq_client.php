@@ -27,6 +27,10 @@ function ems_groq_chat_completion(
     bool $jsonMode = false
 ): array {
     ems_ai_require_queue_worker();
+    require_once __DIR__ . '/../config/api_controls.php';
+    if (!ems_external_api_is_enabled('ai_providers', $pdo)) {
+        throw new RuntimeException('Integrasi provider AI sedang dinonaktifkan oleh administrator.');
+    }
     if (function_exists('ems_ai_queue_heartbeat')) ems_ai_queue_heartbeat($pdo);
     $apiKey = trim((string) ($settings['groq_api_key'] ?? ''));
     if ($apiKey === '') {

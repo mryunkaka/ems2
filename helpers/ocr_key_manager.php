@@ -482,6 +482,10 @@ final class OcrKeyManager
     /** @return array<string, mixed> */
     private function request(string $method, string $url, string $key, array $payload): array
     {
+        require_once __DIR__ . '/../config/api_controls.php';
+        if (!ems_external_api_is_enabled('ocr', $this->pdo)) {
+            throw new RuntimeException('Integrasi OCR sedang dinonaktifkan oleh administrator.');
+        }
         if ($this->httpTransport !== null) {
             return ($this->httpTransport)($method, $url, $key, $payload);
         }

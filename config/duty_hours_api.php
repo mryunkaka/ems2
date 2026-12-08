@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/curl_ca_bundle.php';
+require_once __DIR__ . '/api_controls.php';
 
 function ems_duty_hours_name_key(?string $name): string
 {
@@ -46,6 +47,9 @@ function ems_duty_hours_check_homepage(): array
 
 function ems_duty_hours_request(PDO &$pdo, string $period, string $startDate = '', string $endDate = '', bool $includeUnmatched = false): array
 {
+    if (!ems_external_api_is_enabled('medical_center', $pdo)) {
+        throw new RuntimeException('Integrasi API Medical Center sedang dinonaktifkan oleh administrator.');
+    }
     $apiKey = trim((string) ems_env('EMS_DUTY_HOURS_API_KEY', ''));
     if ($apiKey === '') {
         throw new RuntimeException('API key laporan absensi belum dikonfigurasi di server.');

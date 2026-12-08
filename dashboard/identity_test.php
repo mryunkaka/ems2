@@ -16,9 +16,11 @@ define('MIN_QUALITY', 70); // Kualitas minimum
 require_once __DIR__ . '/../auth/auth_guard.php';
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../config/helpers.php';
+require_once __DIR__ . '/../config/api_controls.php';
 require_once __DIR__ . '/../helpers/ocr_key_manager.php';
 $ocrKeyManager = ems_ocr_key_manager($pdo);
 $ocrKeyManager->importConfiguredKeyOnce(EMS_OCR_API_KEY);
+$ocrApiEnabled = ems_external_api_is_enabled('ocr', $pdo);
 
 /* ===============================
    FUNGSI KOMPRESI
@@ -76,6 +78,12 @@ function getNextVersion($citizenId, $pdo)
    =============================== */
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'ocr_preflight') {
     header('Content-Type: application/json; charset=utf-8');
+
+    if (!$ocrApiEnabled) {
+        http_response_code(503);
+        echo json_encode(['ok' => false, 'message' => 'Integrasi OCR sedang dinonaktifkan administrator.']);
+        exit;
+    }
 
     $cache = $_SESSION['identity_ocr_preflight'] ?? null;
     if (is_array($cache) && !empty($cache['ok']) && (int)($cache['checked_at'] ?? 0) > time() - 60) {
@@ -143,6 +151,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'ocr_p
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'ocr_ajax') {
 
     header('Content-Type: application/json');
+
+    if (!$ocrApiEnabled) {
+        http_response_code(503);
+        echo json_encode(['error' => 'Integrasi OCR sedang dinonaktifkan administrator.']);
+        exit;
+    }
 
     if (empty($_FILES['image']['tmp_name'])) {
         echo json_encode(['error' => 'File tidak ditemukan']);

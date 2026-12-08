@@ -466,6 +466,7 @@ if (ems_current_user_is_programmer_roxwood()) {
     }
 
     $groupedNav['Pengaturan'][] = sidebarItem('/dashboard/ai_settings.php', 'ai_settings.php', 'Setting AI', 'cog-6-tooth');
+    $groupedNav['Pengaturan'][] = sidebarItem('/dashboard/api_controls.php', 'api_controls.php', 'Kontrol API', 'signal');
     $groupedNav['Pengaturan'][] = sidebarItem('/dashboard/storage_audit.php', 'storage_audit.php', 'Audit Storage', 'circle-stack');
 }
 

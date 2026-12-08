@@ -1079,7 +1079,7 @@ window.addEventListener('resize', function() {
 <?php if (!empty($realtimeChatConfig['enabled'])): ?>
     <script>
         window.EMS_REALTIME_CHAT_CONFIG = <?= json_encode([
-            'enabled' => true,
+            'enabled' => !empty($realtimeChatConfig['enabled']),
             'firebase' => $realtimeChatConfig['firebase'],
             'paths' => $realtimeChatConfig['paths'],
             'ui' => $realtimeChatConfig['ui'],
@@ -1088,7 +1088,7 @@ window.addEventListener('resize', function() {
     </script>
     <script>
         window.EMS_REALTIME_MUSIC_CONFIG = <?= json_encode([
-            'enabled' => true,
+            'enabled' => !empty($realtimeChatConfig['enabled']),
             'firebase' => $realtimeChatConfig['firebase'],
             'paths' => [
                 'queue' => $realtimeChatConfig['paths']['musicQueue'] ?? 'ems_live_music/global_room/queue',

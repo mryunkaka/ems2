@@ -141,31 +141,6 @@ if ($userRole === 'staff') {
 $salary = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 // Duty hours are reported by Medical Center for the selected date range.
-$salaryDutySecondsByUserId = [];
-$salaryDutyUnavailable = false;
-try {
-    $dutyReport = ems_duty_hours_request(
-        $pdo,
-        'custom_range',
-        (new DateTimeImmutable($rangeStart))->format('Y-m-d'),
-        (new DateTimeImmutable($rangeEnd))->format('Y-m-d')
-    );
-    foreach ($dutyReport['rows'] as $dutyRow) {
-        $dutyUserId = (int) ($dutyRow['registered_staff']['id'] ?? 0);
-        if ($dutyUserId <= 0) continue;
-        $salaryDutySecondsByUserId[$dutyUserId] = ($salaryDutySecondsByUserId[$dutyUserId] ?? 0) + (int) ($dutyRow['total_seconds'] ?? 0);
-    }
-} catch (Throwable $e) {
-    $salaryDutyUnavailable = true;
-    app_log('Gagal mengambil total jam duty untuk rekap gaji: ' . $e->getMessage());
-}
-
-$salaryDutyFormat = static function (?int $seconds): string {
-    if ($seconds === null) return '-';
-    $hours = intdiv($seconds, 3600);
-    $minutes = intdiv($seconds % 3600, 60);
-    return sprintf('%d jam %02d menit', $hours, $minutes);
-};
 ?>
 
 <section class="content">
@@ -375,7 +350,7 @@ $salaryDutyFormat = static function (?int $seconds): string {
                                     -
                                     <?= date('d M Y', strtotime($row['period_end'])) ?>
                                 </td>
-                                <td><?= $salaryDutyUnavailable ? 'Tidak tersedia' : htmlspecialchars($salaryDutyFormat(isset($salaryDutySecondsByUserId[(int) $row['medic_user_id']]) ? $salaryDutySecondsByUserId[(int) $row['medic_user_id']] : 0), ENT_QUOTES, 'UTF-8') ?></td>
+                                <td class="salary-duty-value" data-user-id="<?= (int) $row['medic_user_id'] ?>">Memuat…</td>
                                 <td>$ <?= number_format($row['bonus_40']) ?></td>
 
                                 <td>
@@ -767,4 +742,23 @@ $salaryDutyFormat = static function (?int $seconds): string {
     });
 </script>
 
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const cells = Array.from(document.querySelectorAll('.salary-duty-value'));
+    if (!cells.length) return;
+    fetch(window.emsUrl('/ajax/gaji_duty_hours.php?range=<?= rawurlencode((string) $range) ?>&from=<?= rawurlencode((string) ($_GET['from'] ?? '')) ?>&to=<?= rawurlencode((string) ($_GET['to'] ?? '')) ?>'), {
+        credentials: 'same-origin', cache: 'no-store'
+    }).then(function (response) {
+        if (!response.ok) throw new Error('Duty hours unavailable');
+        return response.json();
+    }).then(function (payload) {
+        if (!payload || !payload.success || !payload.duty_hours) throw new Error('Duty hours unavailable');
+        cells.forEach(function (cell) {
+            cell.textContent = payload.duty_hours[cell.dataset.userId] || '0 jam 00 menit';
+        });
+    }).catch(function () {
+        cells.forEach(function (cell) { cell.textContent = 'Tidak tersedia'; });
+    });
+});
+</script>
 <?php include __DIR__ . '/../partials/footer.php'; ?>

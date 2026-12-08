@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/../config/ai_settings.php';
 require_once __DIR__ . '/../config/curl_ca_bundle.php';
+require_once __DIR__ . '/../config/api_controls.php';
 
 if (!function_exists('ems_ai_require_queue_worker')) {
     function ems_ai_require_queue_worker(): void
@@ -84,6 +85,9 @@ function ems_ai_log_request(PDO &$pdo, array $data): void
 
 function ems_ai_http_post_json(string $url, array $payload, array $headers, int $timeoutSeconds, string $providerLabel = 'AI', array $curlResolve = []): array
 {
+    if (!ems_external_api_is_enabled('ai_providers')) {
+        throw new RuntimeException('Integrasi provider AI sedang dinonaktifkan oleh administrator.');
+    }
     $ch = curl_init($url);
     if ($ch === false) {
         throw new RuntimeException('Gagal menginisialisasi koneksi cURL.');
