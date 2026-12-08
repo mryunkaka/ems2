@@ -505,17 +505,18 @@ import {
 
             snapshot.forEach(function (childSnapshot) {
                 const value = childSnapshot.val() || {};
+                const spotify = normalizeSpotifyRecord(value);
                 nextQueue.push({
                     id: childSnapshot.key,
                     title: sanitizeText(value.title || 'Tanpa judul'),
                     url: sanitizeText(value.url || ''),
                     streamUrl: sanitizeText(value.streamUrl || ''),
-                    embedUrl: sanitizeText(value.embedUrl || ''),
+                    embedUrl: spotify ? spotify.embedUrl : sanitizeText(value.embedUrl || ''),
                     youtubeId: sanitizeText(value.youtubeId || ''),
                     sourceType: sanitizeText(value.sourceType || 'link'),
-                    playbackType: sanitizeText(value.playbackType || 'unsupported'),
-                    sourceLabel: sanitizeText(value.sourceLabel || 'Link'),
-                    isPlayable: Boolean(value.isPlayable),
+                    playbackType: spotify ? 'spotify' : sanitizeText(value.playbackType || 'unsupported'),
+                    sourceLabel: sanitizeText(spotify ? 'Spotify Embed' : (value.sourceLabel || 'Link')),
+                    isPlayable: spotify ? true : Boolean(value.isPlayable),
                     addedByName: sanitizeText(value.addedByName || 'Visitor'),
                     addedByRole: sanitizeText(value.addedByRole || ''),
                     createdAt: Number(value.createdAt || 0)
@@ -538,6 +539,16 @@ import {
     function subscribeState() {
         onValue(ref(database, statePath), function (snapshot) {
             currentState = snapshot.val() || null;
+            const spotify = currentState ? normalizeSpotifyRecord(currentState) : null;
+            if (spotify) {
+                currentState = Object.assign({}, currentState, spotify, {
+                    title: currentState.title || spotify.title,
+                    sourceType: 'spotify',
+                    sourceLabel: 'Spotify Embed',
+                    playbackType: 'spotify',
+                    isPlayable: true
+                });
+            }
             stateLoaded = true;
             if (!currentState || String(currentState.queueId || '') !== autoAdvanceQueueId) {
                 autoAdvanceQueueId = '';
@@ -828,6 +839,12 @@ import {
             return;
         }
 
+        if (currentState.playbackType === 'spotify') {
+            clearAudioElement();
+            renderSpotifyEmbed();
+            return;
+        }
+
         clearAudioElement();
         renderReferenceEmbed();
     }
@@ -839,29 +856,32 @@ import {
 
         if (!state || !state.queueId) {
             nowLabelEl.textContent = 'Belum ada musik aktif';
-            nowMetaEl.textContent = 'Tambahkan link audio direct atau YouTube untuk mulai siaran.';
+            nowMetaEl.textContent = 'Tambahkan link audio, YouTube, atau Spotify untuk mulai.';
             primaryActionBtn.textContent = 'Putar';
             primaryActionBtn.disabled = true;
             skipBtn.disabled = true;
             setManagedPlaybackControlsUi();
             setAudioUnlockUi();
-            hintEl.textContent = 'Link Spotify atau TikTok akan masuk antrian sebagai referensi. Audio sinkron realtime saat ini hanya untuk audio direct dan YouTube.';
+            hintEl.textContent = 'Spotify dapat diputar lewat player embed; audio direct dan YouTube mendukung sinkron realtime. TikTok tetap berupa referensi.';
             return;
         }
 
-        const statusLabel = state.status === 'playing' ? 'Sedang live' : 'Dijeda';
+        const isSpotify = state.playbackType === 'spotify';
+        const statusLabel = isSpotify ? 'Spotify Embed' : (state.status === 'playing' ? 'Sedang live' : 'Dijeda');
         const sourceLabel = state.sourceLabel || readableSourceLabel(state.sourceType);
         const byLine = compactUserLabel(state.addedByName, state.addedByRole);
 
         nowLabelEl.textContent = state.title || 'Tanpa judul';
         nowMetaEl.textContent = statusLabel + ' | ' + sourceLabel + ' | ditambahkan ' + byLine;
-        primaryActionBtn.textContent = (!localListeningEnabled || localPlaybackPaused || state.status !== 'playing') ? 'Putar' : 'Jeda';
-        primaryActionBtn.disabled = state.playbackType === 'unsupported';
+        primaryActionBtn.textContent = isSpotify ? 'Putar di player' : ((!localListeningEnabled || localPlaybackPaused || state.status !== 'playing') ? 'Putar' : 'Jeda');
+        primaryActionBtn.disabled = isSpotify || state.playbackType === 'unsupported';
         skipBtn.disabled = false;
         setManagedPlaybackControlsUi();
         setAudioUnlockUi();
 
-        if (state.playbackType === 'unsupported') {
+        if (isSpotify) {
+            hintEl.textContent = 'Tekan tombol Putar di player Spotify. Pemutaran dilakukan oleh Spotify di browser ini; akun, ketersediaan lagu, dan kebijakan browser dapat memengaruhi pemutaran. Gunakan Lewati untuk mengganti track.';
+        } else if (state.playbackType === 'unsupported') {
             hintEl.textContent = 'Track ini hanya tampil sebagai referensi link. Gunakan audio direct atau YouTube untuk live sinkron.';
         } else if (!localListeningEnabled) {
             hintEl.textContent = 'Audio dimatikan hanya di browser ini. Device lain tetap mendengar live music.';
@@ -895,9 +915,11 @@ import {
             const isLive = currentState && currentState.queueId === item.id;
             const itemClass = isLive ? 'ems-live-music-item is-live' : 'ems-live-music-item';
             const chipClass = isLive ? 'ems-live-music-chip is-live' : 'ems-live-music-chip';
-            const supportChip = item.isPlayable
+            const supportChip = item.playbackType === 'spotify'
+                ? '<span class="ems-live-music-chip">Spotify Embed</span>'
+                : (item.isPlayable
                 ? '<span class="ems-live-music-chip">Sinkron</span>'
-                : '<span class="ems-live-music-chip is-muted">Referensi</span>';
+                : '<span class="ems-live-music-chip is-muted">Referensi</span>');
             const playDisabled = item.isPlayable ? '' : ' disabled';
             const actionsMarkup = canManagePlayback
                 ? '<div class="ems-live-music-item-actions">' +
@@ -936,6 +958,7 @@ import {
             return;
         }
 
+        enableAudioBtn.hidden = Boolean(currentState && currentState.playbackType === 'spotify');
         enableAudioBtn.textContent = playerUnlocked && localListeningEnabled ? 'Audio Nonaktif' : 'Audio Aktif';
         enableAudioBtn.classList.toggle('is-muted', playerUnlocked && !localListeningEnabled);
     }
@@ -959,7 +982,7 @@ import {
     }
 
     function maybeShowTutorialModal() {
-        if (!currentState || !currentState.queueId || currentState.playbackType === 'unsupported' || currentState.status !== 'playing') {
+        if (!currentState || !currentState.queueId || currentState.playbackType === 'unsupported' || currentState.playbackType === 'spotify' || currentState.status !== 'playing') {
             return;
         }
 
@@ -974,6 +997,12 @@ import {
 
     function setLocalPlaybackUi() {
         if (!primaryActionBtn || !currentState || !currentState.queueId) {
+            return;
+        }
+
+        if (currentState.playbackType === 'spotify') {
+            primaryActionBtn.textContent = 'Putar di player';
+            primaryActionBtn.disabled = true;
             return;
         }
 
@@ -1176,17 +1205,18 @@ import {
             };
         }
 
-        if (hostname.includes('spotify.com')) {
+        const spotifyTrackId = extractSpotifyTrackId(parsedUrl);
+        if (spotifyTrackId) {
             return {
-                title: normalizedTitle || inferTitleFromUrl(parsedUrl),
+                title: normalizedTitle || ('Spotify ' + spotifyTrackId),
                 url: parsedUrl.href,
                 sourceType: 'spotify',
-                playbackType: 'unsupported',
-                sourceLabel: 'Spotify',
-                isPlayable: false,
+                playbackType: 'spotify',
+                sourceLabel: 'Spotify Embed',
+                isPlayable: true,
                 streamUrl: '',
                 youtubeId: '',
-                embedUrl: ''
+                embedUrl: 'https://open.spotify.com/embed/track/' + spotifyTrackId + '?utm_source=generator'
             };
         }
 
@@ -1474,6 +1504,7 @@ import {
         }
 
         embedWrapEl.classList.add('hidden');
+        embedWrapEl.classList.remove('is-spotify');
         embedWrapEl.innerHTML = '';
     }
 
@@ -1519,6 +1550,61 @@ import {
                     '<a class="ems-live-music-item-url" href="' + escapeHtml(currentState.url || '') + '" target="_blank" rel="noopener noreferrer">Buka link sumber</a>' +
                 '</div>' +
             '</div>';
+    }
+
+    function renderSpotifyEmbed() {
+        if (!embedWrapEl || !currentState) {
+            return;
+        }
+
+        const spotify = normalizeSpotifyRecord(currentState);
+        if (!spotify) {
+            renderReferenceEmbed();
+            return;
+        }
+
+        const existingFrame = embedWrapEl.querySelector('iframe[data-spotify-track-id]');
+        if (existingFrame && existingFrame.dataset.spotifyTrackId === spotify.spotifyTrackId) {
+            embedWrapEl.classList.remove('hidden');
+            embedWrapEl.classList.add('is-spotify');
+            return;
+        }
+
+        clearEmbed();
+        embedWrapEl.classList.remove('hidden');
+        embedWrapEl.classList.add('is-spotify');
+        const iframe = document.createElement('iframe');
+        iframe.className = 'ems-live-music-spotify-frame';
+        iframe.dataset.spotifyTrackId = spotify.spotifyTrackId;
+        iframe.title = 'Spotify track player';
+        iframe.src = spotify.embedUrl;
+        iframe.width = '100%';
+        iframe.height = '152';
+        iframe.setAttribute('frameborder', '0');
+        iframe.setAttribute('allowfullscreen', '');
+        iframe.setAttribute('allow', 'autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture');
+        iframe.setAttribute('loading', 'lazy');
+        iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+        embedWrapEl.appendChild(iframe);
+    }
+
+    function normalizeSpotifyRecord(record) {
+        const spotifyTrackId = extractSpotifyTrackId(parseUrl(record && record.url));
+        if (!spotifyTrackId) {
+            return null;
+        }
+        return {
+            spotifyTrackId: spotifyTrackId,
+            embedUrl: 'https://open.spotify.com/embed/track/' + spotifyTrackId + '?utm_source=generator'
+        };
+    }
+
+    function extractSpotifyTrackId(parsedUrl) {
+        if (!parsedUrl || parsedUrl.protocol !== 'https:' || parsedUrl.hostname.toLowerCase() !== 'open.spotify.com') {
+            return '';
+        }
+        const match = parsedUrl.pathname.match(/^\/(?:intl-[a-z]{2}\/)?track\/([A-Za-z0-9]{22})\/?$/i);
+        return match ? match[1] : '';
     }
 
     function computeTargetPositionMs(state) {

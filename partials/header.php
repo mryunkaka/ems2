@@ -210,7 +210,7 @@ if ($userId && !$hideAltaTopbarUtilities && $resolvedPdo instanceof PDO) {
                     <div class="modal-head ems-live-music-head">
                         <div class="min-w-0">
                             <div id="emsLiveMusicTitle" class="modal-title">Live Music</div>
-                            <div id="emsLiveMusicMeta" class="meta-text-xs mt-1 ems-live-music-meta">Sinkron untuk audio direct dan YouTube.</div>
+                            <div id="emsLiveMusicMeta" class="meta-text-xs mt-1 ems-live-music-meta">Sinkron audio direct/YouTube, atau putar Spotify lewat embed.</div>
                         </div>
                         <button id="emsLiveMusicClose" type="button" class="modal-close-btn" aria-label="Tutup live music">
                             <?= ems_icon('x-mark', 'h-5 w-5') ?>
@@ -221,7 +221,7 @@ if ($userId && !$hideAltaTopbarUtilities && $resolvedPdo instanceof PDO) {
                         <div class="ems-live-music-now">
                             <div class="ems-live-music-now-copy">
                                 <div id="emsLiveMusicNowLabel" class="ems-live-music-now-label">Belum ada musik aktif</div>
-                                <div id="emsLiveMusicNowMeta" class="ems-live-music-now-meta">Tambahkan link audio direct atau YouTube untuk mulai siaran.</div>
+                                <div id="emsLiveMusicNowMeta" class="ems-live-music-now-meta">Tambahkan link audio, YouTube, atau Spotify untuk mulai.</div>
                             </div>
                             <div class="ems-live-music-now-actions">
                                 <button id="emsLiveMusicEnableAudio" type="button" class="btn-secondary ems-live-music-enable">Aktifkan Audio</button>
@@ -242,7 +242,7 @@ if ($userId && !$hideAltaTopbarUtilities && $resolvedPdo instanceof PDO) {
                             <div id="emsLiveMusicPlayerShell" class="ems-live-music-player-shell">
                                 <audio id="emsLiveMusicAudio" class="ems-live-music-audio" controls preload="none"></audio>
                                 <div id="emsLiveMusicEmbedWrap" class="ems-live-music-embed-wrap hidden"></div>
-                                <div id="emsLiveMusicHint" class="ems-live-music-hint">Link Spotify atau TikTok akan masuk antrian sebagai referensi. Audio sinkron realtime saat ini hanya untuk audio direct dan YouTube.</div>
+                                <div id="emsLiveMusicHint" class="ems-live-music-hint">Spotify diputar lewat player embed. TikTok tetap berupa referensi link.</div>
                             </div>
 
                             <form id="emsLiveMusicForm" class="ems-live-music-form">
