@@ -12,9 +12,15 @@ function ems_duty_hours_name_key(?string $name): string
 
 function ems_duty_hours_check_homepage(): array
 {
+    static $cachedResult = null;
+    if (is_array($cachedResult)) {
+        return $cachedResult;
+    }
+
     $curl = curl_init('https://medicalcenterime.my.id/');
     if ($curl === false) {
-        return ['available' => false, 'status' => 0, 'error' => 'Tidak dapat menyiapkan pemeriksaan homepage.'];
+        $cachedResult = ['available' => false, 'status' => 0, 'error' => 'Tidak dapat menyiapkan pemeriksaan homepage.'];
+        return $cachedResult;
     }
 
     $options = [
@@ -38,11 +44,12 @@ function ems_duty_hours_check_homepage(): array
     $error = curl_error($curl);
     curl_close($curl);
 
-    return [
+    $cachedResult = [
         'available' => $result !== false && $status >= 200 && $status < 400,
         'status' => $status,
         'error' => $error,
     ];
+    return $cachedResult;
 }
 
 function ems_duty_hours_request(PDO &$pdo, string $period, string $startDate = '', string $endDate = '', bool $includeUnmatched = false): array

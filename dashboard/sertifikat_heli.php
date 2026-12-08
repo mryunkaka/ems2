@@ -5,7 +5,6 @@ session_start();
 require_once __DIR__ . '/../auth/auth_guard.php';
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../config/helpers.php';
-require_once __DIR__ . '/../config/duty_hours_api.php';
 require_once __DIR__ . '/../assets/design/ui/icon.php';
 require_once __DIR__ . '/../auth/csrf.php';
 
@@ -97,35 +96,10 @@ $stmt = $pdo->query("
 ");
 $certificateUsers = $stmt->fetchAll(PDO::FETCH_ASSOC);
 $today = (new DateTimeImmutable('today', new DateTimeZone('Asia/Jakarta')))->format('Y-m-d');
-$dutyByPeriod = [];
 foreach ($certificateUsers as &$certificateUser) {
     $from = (string)($certificateUser['sertifikat_heli_valid_from'] ?? '');
     $until = (string)($certificateUser['sertifikat_heli_valid_until'] ?? '');
     $certificateUser['certificate_status'] = ($until !== '' && $until < $today) ? 'Expired' : 'Aktif';
-
-    if (!ems_duty_hours_date($from) || !ems_duty_hours_date($until) || $from > $until) {
-        $certificateUser['duty_hours'] = null;
-        continue;
-    }
-
-    $periodKey = $from . '|' . $until;
-    if (!array_key_exists($periodKey, $dutyByPeriod)) {
-        try {
-            $report = ems_duty_hours_request($pdo, 'custom_range', $from, $until);
-            $dutyByPeriod[$periodKey] = [];
-            foreach ($report['rows'] as $dutyRow) {
-                $staffId = strtoupper(trim((string)($dutyRow['registered_staff']['citizen_id'] ?? '')));
-                if ($staffId !== '') $dutyByPeriod[$periodKey][$staffId] = (int)($dutyRow['total_seconds'] ?? 0);
-            }
-        } catch (Throwable $e) {
-            $dutyByPeriod[$periodKey] = null;
-        }
-    }
-
-    $citizenId = strtoupper(trim((string)($certificateUser['citizen_id'] ?? '')));
-    $certificateUser['duty_hours'] = is_array($dutyByPeriod[$periodKey]) && isset($dutyByPeriod[$periodKey][$citizenId])
-        ? $dutyByPeriod[$periodKey][$citizenId]
-        : null;
 }
 unset($certificateUser);
 
@@ -159,11 +133,6 @@ function heliFormatJoinDate(?string $date): string
     }
 }
 
-function heliFormatDutyHours(?int $seconds): string
-{
-    if ($seconds === null) return 'Tidak tersedia';
-    return intdiv($seconds, 3600) . ' jam ' . intdiv($seconds % 3600, 60) . ' menit';
-}
 ?>
 
 <?php include __DIR__ . '/../partials/header.php'; ?>
@@ -222,6 +191,7 @@ function heliFormatDutyHours(?int $seconds): string
                     <span class="badge-muted"><?= $totalLicensed ?> data</span>
                 </div>
             </div>
+            <p id="heliDutyStatus" class="helper-note px-4 pt-2">Jam duty sedang dimuat.</p>
 
             <div class="table-wrapper">
                 <table id="heliCertificateTable" class="table-custom">
@@ -251,7 +221,7 @@ function heliFormatDutyHours(?int $seconds): string
                                 <td><?= htmlspecialchars($divisionName, ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><?= htmlspecialchars(heliFormatJoinDate($row['tanggal_masuk'] ?? null), ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><?= htmlspecialchars(heliFormatJoinDate($row['sertifikat_heli_valid_from'] ?? null), ENT_QUOTES, 'UTF-8') ?> – <?= htmlspecialchars(heliFormatJoinDate($row['sertifikat_heli_valid_until'] ?? null), ENT_QUOTES, 'UTF-8') ?></td>
-                                <td><?= htmlspecialchars(heliFormatDutyHours($row['duty_hours']), ENT_QUOTES, 'UTF-8') ?></td>
+                                <td data-heli-duty-user-id="<?= (int)$row['id'] ?>">Memuat…</td>
                                 <td data-certificate-status="<?= htmlspecialchars($row['certificate_status'], ENT_QUOTES, 'UTF-8') ?>">
                                     <?php if ($canManageHeliCertificates): ?>
                                         <button type="button" class="<?= $row['certificate_status'] === 'Expired' ? 'badge-danger' : 'badge-success' ?> border-0 cursor-pointer"
@@ -326,6 +296,31 @@ function heliFormatDutyHours(?int $seconds): string
 </section>
 
 <script>
+    document.addEventListener('DOMContentLoaded', function() {
+        const dutyCells = document.querySelectorAll('[data-heli-duty-user-id]');
+        const dutyStatus = document.getElementById('heliDutyStatus');
+        if (!dutyCells.length) {
+            if (dutyStatus) dutyStatus.textContent = 'Tidak ada data jam duty untuk dimuat.';
+            return;
+        }
+        fetch(window.emsUrl('/ajax/sertifikat_heli_duty_hours.php'), {
+            credentials: 'same-origin',
+            cache: 'no-store'
+        }).then(function(response) {
+            if (!response.ok) throw new Error('Jam duty tidak tersedia.');
+            return response.json();
+        }).then(function(payload) {
+            if (!payload || !payload.success || !payload.duty_hours) throw new Error('Jam duty tidak tersedia.');
+            dutyCells.forEach(function(cell) {
+                cell.textContent = payload.duty_hours[cell.dataset.heliDutyUserId] || 'Tidak tersedia';
+            });
+            if (dutyStatus) dutyStatus.textContent = 'Jam duty dimuat dari laporan Medical Center.';
+        }).catch(function() {
+            dutyCells.forEach(function(cell) { cell.textContent = 'Tidak tersedia'; });
+            if (dutyStatus) dutyStatus.textContent = 'Jam duty belum tersedia; daftar sertifikat tetap bisa digunakan.';
+        });
+    });
+
     document.addEventListener('click', function(event) {
         const button = event.target.closest('[data-heli-certificate-edit]');
         if (!button) return;
