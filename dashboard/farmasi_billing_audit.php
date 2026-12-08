@@ -9,7 +9,6 @@ if (!isset($_GET['range'])) {
 }
 require_once __DIR__ . '/../config/date_range.php';
 require_once __DIR__ . '/../config/helpers.php';
-require_once __DIR__ . '/../config/duty_hours_api.php';
 require_once __DIR__ . '/../auth/csrf.php';
 require_once __DIR__ . '/../assets/design/ui/icon.php';
 
@@ -39,12 +38,6 @@ function farmasiAuditMoney(int $amount): string
 function farmasiAuditPercent(float $value): string
 {
     return number_format($value, 1) . '%';
-}
-
-function farmasiAuditDuration(int $seconds): string
-{
-    $seconds = max(0, $seconds);
-    return sprintf('%d jam %02d menit', intdiv($seconds, 3600), intdiv($seconds % 3600, 60));
 }
 
 function farmasiAuditStatusMeta(string $status): array
@@ -212,7 +205,7 @@ $salesDailySql = "
 ";
 $salesDailyParams = [$rangeFrom . ' 00:00:00', $rangeTo . ' 23:59:59'];
 if ($salesHasUnitCode) {
-    $salesDailySql .= " AND COALESCE(unit_code, 'roxwood') = ?";
+    $salesDailySql .= ($currentUnit === 'roxwood' ? " AND (unit_code = ? OR unit_code IS NULL)" : " AND unit_code = ?");
     $salesDailyParams[] = $currentUnit;
 }
 $salesDailySql .= " GROUP BY DATE(created_at)";
@@ -246,14 +239,14 @@ if ($reviewTableReady) {
 $orderedWhere = "s.created_at BETWEEN ? AND ?";
 $orderedParams = [$rangeFrom . ' 00:00:00', $rangeTo . ' 23:59:59'];
 if ($salesHasUnitCode) {
-    $orderedWhere .= " AND COALESCE(s.unit_code, 'roxwood') = ?";
+    $orderedWhere .= ($currentUnit === 'roxwood' ? " AND (s.unit_code = ? OR s.unit_code IS NULL)" : " AND s.unit_code = ?");
     $orderedParams[] = $currentUnit;
 }
 
 $batchWhere = "created_at BETWEEN ? AND ?";
 $batchParams = [$rangeFrom . ' 00:00:00', $rangeTo . ' 23:59:59'];
 if ($salesHasUnitCode) {
-    $batchWhere .= " AND COALESCE(unit_code, 'roxwood') = ?";
+    $batchWhere .= ($currentUnit === 'roxwood' ? " AND (unit_code = ? OR unit_code IS NULL)" : " AND unit_code = ?");
     $batchParams[] = $currentUnit;
 }
 
@@ -421,10 +414,11 @@ foreach ($allDates as $auditDate) {
 
 $focusDetailRows = [];
 if ($focusDate !== '' && $focusMedicId > 0) {
-    $detailOrderedWhere = "s.medic_user_id = ? AND DATE(s.created_at) = ?";
-    $detailParams = [$focusMedicId, $focusDate];
+    $focusDateNext = (new DateTimeImmutable($focusDate))->modify('+1 day')->format('Y-m-d');
+    $detailOrderedWhere = "s.medic_user_id = ? AND s.created_at >= ? AND s.created_at < ?";
+    $detailParams = [$focusMedicId, $focusDate . ' 00:00:00', $focusDateNext . ' 00:00:00'];
     if ($salesHasUnitCode) {
-        $detailOrderedWhere .= " AND COALESCE(s.unit_code, 'roxwood') = ?";
+        $detailOrderedWhere .= ($currentUnit === 'roxwood' ? " AND (s.unit_code = ? OR s.unit_code IS NULL)" : " AND s.unit_code = ?");
         $detailParams[] = $currentUnit;
     }
 
@@ -491,21 +485,6 @@ foreach ($suspiciousRows as &$row) {
     $row['estimated_loss_amount'] = 0;
 }
 unset($row);
-
-$dutyHoursByMedic = [];
-$dutyHoursError = '';
-try {
-    $dutyReport = ems_duty_hours_request($pdo, 'custom_range', $rangeFrom, $rangeTo);
-    foreach (($dutyReport['rows'] ?? []) as $dutyRow) {
-        $medicId = (int)($dutyRow['registered_staff']['id'] ?? 0);
-        if ($medicId > 0) {
-            $dutyHoursByMedic[$medicId] = ($dutyHoursByMedic[$medicId] ?? 0) + (int)($dutyRow['total_seconds'] ?? 0);
-        }
-    }
-} catch (Throwable $e) {
-    $dutyHoursError = $e->getMessage();
-    error_log('Farmasi billing audit duty hours: ' . $e->getMessage());
-}
 
 $focusRow = null;
 if ($focusDate !== '' && $focusMedicId > 0) {
@@ -600,6 +579,10 @@ usort($topMedics, static function (array $left, array $right): int {
 
     return (int)$right['estimated_loss_amount'] <=> (int)$left['estimated_loss_amount'];
 });
+$auditDutyMedicIds = array_values(array_unique(array_map(
+    static fn(array $row): int => (int)$row['medic_user_id'],
+    $suspiciousRows
+)));
 
 ?>
 
@@ -674,7 +657,7 @@ usort($topMedics, static function (array $left, array $right): int {
                         <?= ems_icon('exclamation-triangle', 'h-5 w-5') ?>
                         <span>Top Medis Janggal</span>
                     </div>
-                    <div class="helper-note mb-3"><?= $dutyHoursError === '' ? 'Jam duty mencakup rentang tanggal filter.' : 'Data jam duty tidak tersedia saat ini; periksa konfigurasi koneksi/API absensi.' ?></div>
+                    <div class="helper-note mb-3" id="dutyHoursStatus">Jam duty sedang dimuat untuk rentang tanggal filter.</div>
                     <div class="table-wrapper">
                         <table class="table-custom" data-auto-datatable="true" data-dt-page-length="10" data-dt-order="[[2,&quot;desc&quot;]]">
                             <thead>
@@ -694,7 +677,7 @@ usort($topMedics, static function (array $left, array $right): int {
                                         </td>
                                         <td><?= (int)$medic['audit_days'] ?></td>
                                         <td><span class="badge-danger"><?= (int)$medic['anomaly_score'] ?></span></td>
-                                        <td><?= isset($dutyHoursByMedic[(int)$medic['medic_user_id']]) ? farmasiAuditDuration($dutyHoursByMedic[(int)$medic['medic_user_id']]) : 'Tidak tersedia' ?></td>
+                                        <td data-audit-duty-user-id="<?= (int)$medic['medic_user_id'] ?>">Memuat…</td>
                                     </tr>
                                 <?php endforeach; ?>
                                 <?php if ($topMedics === []): ?>
@@ -796,7 +779,7 @@ usort($topMedics, static function (array $left, array $right): int {
                                             <strong><?= htmlspecialchars((string)$row['medic_name'], ENT_QUOTES, 'UTF-8') ?></strong>
                                             <div class="meta-text"><?= (int)$row['tx_count'] ?> transaksi, omzet <?= farmasiAuditMoney((int)$row['farmasi_amount']) ?></div>
                                         </td>
-                                        <td><?= isset($dutyHoursByMedic[(int)$row['medic_user_id']]) ? farmasiAuditDuration($dutyHoursByMedic[(int)$row['medic_user_id']]) : 'Tidak tersedia' ?></td>
+                                        <td data-audit-duty-user-id="<?= (int)$row['medic_user_id'] ?>">Memuat…</td>
                                         <td data-order="<?= (int)($row['level_meta']['rank'] ?? 0) ?>">
                                             <span class="<?= htmlspecialchars((string)$row['level_meta']['class'], ENT_QUOTES, 'UTF-8') ?>">
                                                 <?= htmlspecialchars((string)$row['level_meta']['label'], ENT_QUOTES, 'UTF-8') ?>
@@ -969,6 +952,38 @@ document.addEventListener('DOMContentLoaded', function () {
         'from' => $rangeFrom,
         'to' => $rangeTo,
     ]), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>;
+    var auditDutyMedicIds = <?= json_encode($auditDutyMedicIds, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?>;
+
+    function loadAuditDutyHours() {
+        var status = document.getElementById('dutyHoursStatus');
+        var cells = document.querySelectorAll('[data-audit-duty-user-id]');
+        if (!auditDutyMedicIds.length) {
+            if (status) status.textContent = 'Belum ada medis janggal untuk menampilkan jam duty.';
+            return;
+        }
+        var params = new URLSearchParams({
+            range: <?= json_encode($range) ?>,
+            from: <?= json_encode($rangeFrom) ?>,
+            to: <?= json_encode($rangeTo) ?>,
+            medic_ids: auditDutyMedicIds.join(',')
+        });
+        fetch(window.emsUrl('/ajax/farmasi_audit_duty_hours.php') + '?' + params.toString(), {
+            credentials: 'same-origin',
+            cache: 'no-store'
+        }).then(function (response) {
+            if (!response.ok) throw new Error('Jam duty tidak tersedia.');
+            return response.json();
+        }).then(function (payload) {
+            if (!payload || !payload.success || !payload.duty_hours) throw new Error('Jam duty tidak tersedia.');
+            cells.forEach(function (cell) {
+                cell.textContent = payload.duty_hours[cell.dataset.auditDutyUserId] || '0 jam 00 menit';
+            });
+            if (status) status.textContent = 'Jam duty mencakup rentang tanggal filter.';
+        }).catch(function () {
+            cells.forEach(function (cell) { cell.textContent = 'Tidak tersedia'; });
+            if (status) status.textContent = 'Data jam duty tidak tersedia saat ini.';
+        });
+    }
 
     function syncCustomFields() {
         var isCustom = rangeSelect && rangeSelect.value === 'custom';
@@ -1110,6 +1125,7 @@ document.addEventListener('DOMContentLoaded', function () {
         syncCustomFields();
         rangeSelect.addEventListener('change', syncCustomFields);
     }
+    loadAuditDutyHours();
 
     auditReviewOpenButtons.forEach(function (button) {
         button.addEventListener('click', function () {
