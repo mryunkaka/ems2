@@ -42,11 +42,12 @@ $flashErrors = array_values(array_filter($flashErrors, static function ($error) 
 // FILTER INPUT
 // ===============================
 $q         = trim($_GET['q'] ?? '');
-$allowedConsumerRanges = ['all', 'this_week', 'last_week', '2_weeks', '3_weeks', 'custom'];
-$range = trim((string) ($_GET['range'] ?? 'all'));
+$allowedConsumerRanges = ['', 'all', 'this_week', 'last_week', '2_weeks', '3_weeks', 'custom'];
+$range = trim((string) ($_GET['range'] ?? ''));
 if (!in_array($range, $allowedConsumerRanges, true)) {
-    $range = 'all';
+    $range = '';
 }
+$hasSearchRequest = isset($_GET['search']) && (string) $_GET['search'] === '1';
 $startDate = is_string($_GET['start_date'] ?? null) ? trim($_GET['start_date']) : '';
 $endDate = is_string($_GET['end_date'] ?? null) ? trim($_GET['end_date']) : '';
 $dateFilterError = '';
@@ -55,7 +56,7 @@ $isValidConsumerDate = static function (string $value): bool {
     return $date instanceof DateTimeImmutable && $date->format('Y-m-d') === $value;
 };
 
-if ($range === 'all') {
+if ($range === 'all' || $range === '') {
     $startDate = '';
     $endDate = '';
 } else {
@@ -141,6 +142,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'add_m
     }
     if (!empty($_GET['range'])) {
         $redirectQuery['range'] = (string)$_GET['range'];
+    }
+    if ($hasSearchRequest) {
+        $redirectQuery['search'] = '1';
     }
     $redirectTo = 'konsumen.php' . ($redirectQuery ? ('?' . http_build_query($redirectQuery)) : '');
 
@@ -422,7 +426,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'add_m
 // ===============================
 // QUERY DATA KONSUMEN (DINAMIS)
 // ===============================
-if ($dateFilterError === '' && ($q !== '' || $range === 'all' || ($startDate !== '' && $endDate !== ''))) {
+if ($dateFilterError === '' && ($hasSearchRequest || $q !== '' || $range === 'all' || ($startDate !== '' && $endDate !== ''))) {
 
     $sql = "
         SELECT
@@ -524,6 +528,7 @@ include __DIR__ . '/../partials/sidebar.php';
             <div class="search-panel">
                 <form method="get" class="search-form search-form-inline">
 
+                    <input type="hidden" name="search" value="1">
                     <input type="hidden" name="start_date" id="startDate" value="<?= htmlspecialchars($startDate, ENT_QUOTES, 'UTF-8') ?>">
                     <input type="hidden" name="end_date" id="endDate" value="<?= htmlspecialchars($endDate, ENT_QUOTES, 'UTF-8') ?>">
 
@@ -540,6 +545,7 @@ include __DIR__ . '/../partials/sidebar.php';
                     <!-- RENTANG -->
                     <div class="search-field search-field-range">
                         <select name="range" id="rangeSelect">
+                            <option value=""<?= $range === '' ? ' selected' : '' ?>>Pilih rentang tanggal</option>
                             <option value="all"<?= $range === 'all' ? ' selected' : '' ?>>Seluruh tanggal</option>
                             <option value="this_week"<?= $range === 'this_week' ? ' selected' : '' ?>>Minggu Ini</option>
                             <option value="last_week"<?= $range === 'last_week' ? ' selected' : '' ?>>Minggu Lalu</option>
@@ -564,7 +570,7 @@ include __DIR__ . '/../partials/sidebar.php';
                             Cari
                         </button>
 
-                        <?php if (!empty($_GET['q']) || !empty($_GET['range'])): ?>
+                        <?php if (!empty($_GET['search']) || !empty($_GET['q']) || !empty($_GET['range'])): ?>
                             <a href="konsumen.php" class="btn btn-secondary">
                                 Clear
                             </a>
@@ -574,6 +580,8 @@ include __DIR__ . '/../partials/sidebar.php';
                 </form>
                 <?php if ($dateFilterError !== ''): ?>
                     <div class="alert alert-warning mt-3" role="alert"><?= htmlspecialchars($dateFilterError, ENT_QUOTES, 'UTF-8') ?></div>
+                <?php elseif ($range === '' && $q === '' && !$hasSearchRequest): ?>
+                    <div class="muted-placeholder mt-3">Pilih rentang tanggal atau tekan Cari untuk menampilkan transaksi.</div>
                 <?php endif; ?>
             </div>
 
@@ -922,7 +930,7 @@ MODAL IMPORT KONSUMEN (EMS)
             return;
         }
 
-        if (range === 'all') {
+        if (range === 'all' || range === '') {
             if (consumerStartHidden) consumerStartHidden.value = '';
             if (consumerEndHidden) consumerEndHidden.value = '';
             if (consumerCustomStart) consumerCustomStart.value = '';
