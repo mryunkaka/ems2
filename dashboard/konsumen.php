@@ -42,8 +42,35 @@ $flashErrors = array_values(array_filter($flashErrors, static function ($error) 
 // FILTER INPUT
 // ===============================
 $q         = trim($_GET['q'] ?? '');
-$startDate = $_GET['start_date'] ?? '';
-$endDate   = $_GET['end_date'] ?? '';
+$allowedConsumerRanges = ['all', 'this_week', 'last_week', '2_weeks', '3_weeks', 'custom'];
+$range = trim((string) ($_GET['range'] ?? 'all'));
+if (!in_array($range, $allowedConsumerRanges, true)) {
+    $range = 'all';
+}
+$startDate = is_string($_GET['start_date'] ?? null) ? trim($_GET['start_date']) : '';
+$endDate = is_string($_GET['end_date'] ?? null) ? trim($_GET['end_date']) : '';
+$dateFilterError = '';
+$isValidConsumerDate = static function (string $value): bool {
+    $date = DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+    return $date instanceof DateTimeImmutable && $date->format('Y-m-d') === $value;
+};
+
+if ($range === 'all') {
+    $startDate = '';
+    $endDate = '';
+} else {
+    if (($startDate !== '' && !$isValidConsumerDate($startDate)) || ($endDate !== '' && !$isValidConsumerDate($endDate))) {
+        $dateFilterError = 'Format tanggal tidak valid. Pilih kembali tanggal awal dan akhir.';
+        $startDate = '';
+        $endDate = '';
+    } elseif ($range === 'custom' && ($startDate === '' || $endDate === '')) {
+        $dateFilterError = 'Rentang Custom memerlukan tanggal awal dan tanggal akhir.';
+    } elseif ($startDate !== '' && $endDate !== '' && $startDate > $endDate) {
+        $dateFilterError = 'Tanggal awal tidak boleh melewati tanggal akhir.';
+        $startDate = '';
+        $endDate = '';
+    }
+}
 
 $sales = [];
 $packages = [];
@@ -395,7 +422,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'add_m
 // ===============================
 // QUERY DATA KONSUMEN (DINAMIS)
 // ===============================
-if ($q !== '' || ($startDate && $endDate)) {
+if ($dateFilterError === '' && ($q !== '' || $range === 'all' || ($startDate !== '' && $endDate !== ''))) {
 
     $sql = "
         SELECT
@@ -434,13 +461,12 @@ if ($q !== '' || ($startDate && $endDate)) {
 
     // FILTER TANGGAL
     if ($startDate && $endDate) {
-        $sql .= " AND DATE(s.created_at) BETWEEN :start_date AND :end_date";
+        $sql .= " AND s.created_at >= :start_date AND s.created_at < DATE_ADD(:end_date, INTERVAL 1 DAY)";
         $params[':start_date'] = $startDate;
         $params[':end_date']   = $endDate;
     }
 
-    // ⬇️ SORT & LIMIT
-    $sql .= " ORDER BY s.created_at DESC LIMIT 200";
+    $sql .= " ORDER BY s.created_at DESC";
 
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
@@ -498,26 +524,28 @@ include __DIR__ . '/../partials/sidebar.php';
             <div class="search-panel">
                 <form method="get" class="search-form search-form-inline">
 
-                    <input type="hidden" name="start_date" id="startDate">
-                    <input type="hidden" name="end_date" id="endDate">
+                    <input type="hidden" name="start_date" id="startDate" value="<?= htmlspecialchars($startDate, ENT_QUOTES, 'UTF-8') ?>">
+                    <input type="hidden" name="end_date" id="endDate" value="<?= htmlspecialchars($endDate, ENT_QUOTES, 'UTF-8') ?>">
 
-                    <!-- CUSTOM DATE (HIDDEN DEFAULT) -->
-                    <div class="search-field search-field-date hidden" id="customDateWrapper">
-                        <input type="date" id="customStart">
+                    <div class="search-field search-field-date<?= $range === 'custom' ? '' : ' hidden' ?>" id="customDateWrapper">
+                        <label for="customStart">Tanggal awal</label>
+                        <input type="date" id="customStart" value="<?= htmlspecialchars($startDate, ENT_QUOTES, 'UTF-8') ?>"<?= $range === 'custom' ? ' required' : '' ?>>
                     </div>
 
-                    <div class="search-field search-field-date hidden" id="customDateWrapperEnd">
-                        <input type="date" id="customEnd">
+                    <div class="search-field search-field-date<?= $range === 'custom' ? '' : ' hidden' ?>" id="customDateWrapperEnd">
+                        <label for="customEnd">Tanggal akhir</label>
+                        <input type="date" id="customEnd" value="<?= htmlspecialchars($endDate, ENT_QUOTES, 'UTF-8') ?>"<?= $range === 'custom' ? ' required' : '' ?>>
                     </div>
 
                     <!-- RENTANG -->
                     <div class="search-field search-field-range">
                         <select name="range" id="rangeSelect">
-                            <option value="this_week">Minggu Ini</option>
-                            <option value="last_week">Minggu Lalu</option>
-                            <option value="2_weeks">2 Minggu Lalu</option>
-                            <option value="3_weeks">3 Minggu Lalu</option>
-                            <option value="custom">Custom</option>
+                            <option value="all"<?= $range === 'all' ? ' selected' : '' ?>>Seluruh tanggal</option>
+                            <option value="this_week"<?= $range === 'this_week' ? ' selected' : '' ?>>Minggu Ini</option>
+                            <option value="last_week"<?= $range === 'last_week' ? ' selected' : '' ?>>Minggu Lalu</option>
+                            <option value="2_weeks"<?= $range === '2_weeks' ? ' selected' : '' ?>>2 Minggu Lalu</option>
+                            <option value="3_weeks"<?= $range === '3_weeks' ? ' selected' : '' ?>>3 Minggu Lalu</option>
+                            <option value="custom"<?= $range === 'custom' ? ' selected' : '' ?>>Custom</option>
                         </select>
                     </div>
 
@@ -544,6 +572,9 @@ include __DIR__ . '/../partials/sidebar.php';
                     </div>
 
                 </form>
+                <?php if ($dateFilterError !== ''): ?>
+                    <div class="alert alert-warning mt-3" role="alert"><?= htmlspecialchars($dateFilterError, ENT_QUOTES, 'UTF-8') ?></div>
+                <?php endif; ?>
             </div>
 
             <div class="table-wrapper">
@@ -852,37 +883,50 @@ MODAL IMPORT KONSUMEN (EMS)
 </div>
 
 <script>
-    document.getElementById('rangeSelect')?.addEventListener('change', function() {
+    const consumerFilterForm = document.querySelector('.search-form-inline');
+    const consumerRangeSelect = document.getElementById('rangeSelect');
+    const consumerStartHidden = document.getElementById('startDate');
+    const consumerEndHidden = document.getElementById('endDate');
+    const consumerCustomStart = document.getElementById('customStart');
+    const consumerCustomEnd = document.getElementById('customEnd');
+    const consumerCustomStartWrap = document.getElementById('customDateWrapper');
+    const consumerCustomEndWrap = document.getElementById('customDateWrapperEnd');
+
+    function syncConsumerCustomDates() {
+        if (consumerRangeSelect?.value !== 'custom') return;
+        if (consumerStartHidden) consumerStartHidden.value = consumerCustomStart?.value || '';
+        if (consumerEndHidden) consumerEndHidden.value = consumerCustomEnd?.value || '';
+    }
+
+    consumerRangeSelect?.addEventListener('change', function() {
         const range = this.value;
-
-        const startHidden = document.getElementById('startDate');
-        const endHidden = document.getElementById('endDate');
-
-        const customStart = document.getElementById('customStart');
-        const customEnd = document.getElementById('customEnd');
-
-        const wrapStart = document.getElementById('customDateWrapper');
-        const wrapEnd = document.getElementById('customDateWrapperEnd');
+        const isCustom = range === 'custom';
+        consumerCustomStartWrap?.classList.toggle('hidden', !isCustom);
+        consumerCustomEndWrap?.classList.toggle('hidden', !isCustom);
+        if (consumerCustomStart) consumerCustomStart.required = isCustom;
+        if (consumerCustomEnd) consumerCustomEnd.required = isCustom;
 
         const today = new Date();
         let start, end;
 
         function format(d) {
-            return d.toISOString().slice(0, 10);
+            const year = d.getFullYear();
+            const month = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return year + '-' + month + '-' + day;
         }
 
-        // RESET
-        wrapStart.style.display = 'none';
-        wrapEnd.style.display = 'none';
+        if (isCustom) {
+            syncConsumerCustomDates();
+            consumerCustomStart?.focus();
+            return;
+        }
 
-        if (range === 'custom') {
-            startHidden.value = '';
-            endHidden.value = '';
-
-            wrapStart.style.display = 'block';
-            wrapEnd.style.display = 'block';
-
-            customStart.focus();
+        if (range === 'all') {
+            if (consumerStartHidden) consumerStartHidden.value = '';
+            if (consumerEndHidden) consumerEndHidden.value = '';
+            if (consumerCustomStart) consumerCustomStart.value = '';
+            if (consumerCustomEnd) consumerCustomEnd.value = '';
             return;
         }
 
@@ -915,19 +959,14 @@ MODAL IMPORT KONSUMEN (EMS)
         }
 
         if (start && end) {
-            startHidden.value = format(start);
-            endHidden.value = format(end);
+            if (consumerStartHidden) consumerStartHidden.value = format(start);
+            if (consumerEndHidden) consumerEndHidden.value = format(end);
         }
     });
 
-    // COPY VALUE CUSTOM → HIDDEN
-    document.getElementById('customStart')?.addEventListener('change', function() {
-        document.getElementById('startDate').value = this.value;
-    });
-
-    document.getElementById('customEnd')?.addEventListener('change', function() {
-        document.getElementById('endDate').value = this.value;
-    });
+    consumerCustomStart?.addEventListener('change', syncConsumerCustomDates);
+    consumerCustomEnd?.addEventListener('change', syncConsumerCustomDates);
+    consumerFilterForm?.addEventListener('submit', syncConsumerCustomDates);
 </script>
 
 <?php if ($canManualFarmasi): ?>

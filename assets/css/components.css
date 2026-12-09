@@ -815,6 +815,14 @@ tbody tr:hover,
   border: 1px solid #dbeafe;
 }
 
+.search-field-date label {
+  display: block;
+  margin-bottom: 4px;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+}
+
 @media (max-width: 768px) {
   .search-form-inline {
     flex-direction: column;
